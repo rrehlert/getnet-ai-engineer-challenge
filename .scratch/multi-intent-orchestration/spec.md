@@ -138,3 +138,12 @@ START → Router Agent (Plan)
 
 - Decisions from the session 6 grilling (2026-11-25): Q1–Q23 in the diary.
 - The Critic is in the graph, before the reply is sent. The coverage Judge stays offline/post-hoc and still measures the result independently.
+
+## Accepted deviations (code review)
+
+- Replan: an `unsupported` or `human` Step the Router Agent returns on a Replan is dropped (logged), not made a single-Step Plan: a refusal or a transfer in the middle of an answer makes no sense.
+- `/chat` also returns `replanned` (bool), as the request log does.
+- Repair details: a blank `sub_question` becomes the whole Message; Step ids are renumbered 1..n in Plan order (dependencies follow).
+- The 3-Step limit holds for the merged Plan: a Replan only gets room for `3 - len(plan)` new Steps (extra ones cut, a dependency on a cut Step dropped); a full Plan is never replanned.
+- A dependent Knowledge Step with no Corpus-only Knowledge Agent fails closed (the run raises), never falling back to the web-capable one.
+- An anonymous visitor's login-answered Steps are covered by the login reply: the Critic never checks them, so they never trigger a Replan.
