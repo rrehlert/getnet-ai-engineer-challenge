@@ -291,3 +291,45 @@ def test_coverage_judge_prompt_uses_the_intent_policy_and_sees_the_reply():
     assert schema.__name__ == "Coverage"
     assert INTENT_POLICY in system
     assert "the reply" in human and "Intent chosen: support" in human
+
+
+# The route Judge scores the Plan (multi-intent orchestration)
+
+PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Why is Caixa 1 offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "How to set up Wi-Fi on a POS Smart?", "depends_on": [1]},
+]
+
+
+def test_route_judge_input_contains_the_plan():
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+
+    judge_all(model, plan=PLAN)
+
+    route_call = model.seen[0]
+    system, human = route_call[0].content, route_call[-1].content
+    assert "Why is Caixa 1 offline?" in human and "How to set up Wi-Fi on a POS Smart?" in human
+    assert '"depends_on": [1]' in human
+    assert "dependency" in system.lower() and "split" in system.lower()
+
+
+def test_route_judge_without_a_plan_sees_one_step_of_the_intent():
+    from app.judge import JUDGES
+
+    (_, _), (_, human) = JUDGES["route"][1](message="m?", intent="support", user_id="cliente1988")
+
+    assert '"agent": "support"' in human
+
+
+def test_chat_judges_receive_the_graph_plan():
+    class PlanGraph:
+        def invoke(self, state):
+            return {"intent": "support", "answer": "Offline; Wi-Fi steps.", "sources": [], "steps": ["router"],
+                    "tokens": 1, "plan": PLAN, "plan_type": "dependent"}
+
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+    client = TestClient(create_app(graph=PlanGraph(), judge_enabled=True, judge_model=model, auth=auth()))
+
+    assert post(client).status_code == 200
+
+    assert "How to set up Wi-Fi on a POS Smart?" in model.seen[0][-1].content
