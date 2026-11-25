@@ -64,3 +64,73 @@ def test_a_covered_reply_ends_after_the_critic_and_the_router_is_called_once():
     assert result["answer"] == "the one reply"
     assert result["steps"][-1] == "critic"
     assert not result.get("replanned")
+
+
+def test_a_gap_replans_once_runs_the_new_step_and_resynthesizes_with_the_missing_parts_rule():
+    knowledge, synth = fake_specialist("knowledge"), FakeSynthesizer()
+    route, critic = CountingRoute(*TWO_STEPS), FakeCritic([2])
+    replanner = FakeReplanner(("knowledge", "Wi-Fi setup on the Get Smart?"))
+
+    result = run(route, critic, replanner, synthesizer=synth, knowledge=knowledge)
+
+    assert route.calls == 1
+    [seen] = replanner.seen  # the Router Agent's second call, with the gaps
+    assert seen["uncovered"] == [2] and set(seen["step_results"]) == {1, 2}
+    assert [s["id"] for s in seen["plan"]] == [1, 2]
+    assert sorted(c["message"] for c in knowledge.calls) == ["How do I set up Wi-Fi?", "Wi-Fi setup on the Get Smart?"]
+    assert set(result["step_results"]) == {1, 2, 3}
+    assert result["step_results"][3]["answer"] == "knowledge: Wi-Fi setup on the Get Smart?"
+    assert len(synth.seen) == 2
+    assert not synth.seen[0].get("replanned") and synth.seen[1]["replanned"] is True
+    assert set(synth.seen[1]["step_results"]) == {1, 2, 3}
+    assert len(critic.seen) == 1
+    assert result["replanned"] is True
+    assert result["plan"][-1] == {"id": 3, "agent": "knowledge", "sub_question": "Wi-Fi setup on the Get Smart?",
+                                  "depends_on": []}
+    assert result["steps"][-1] == "synthesizer"
+
+
+def test_a_replan_never_happens_twice_even_if_a_gap_remains():
+    critic, replanner = FakeCritic([1, 2]), FakeReplanner(("support", "again?"), ("knowledge", "again?"))
+
+    result = run(CountingRoute(*TWO_STEPS), critic, replanner)
+
+    assert len(replanner.seen) == 1 and len(critic.seen) == 1
+    assert [s["id"] for s in result["plan"]] == [1, 2, 3, 4]
+
+
+def test_a_one_step_plan_never_calls_the_critic():
+    critic = FakeCritic([1])
+
+    result = run(CountingRoute(("knowledge", "wifi?")), critic)
+
+    assert critic.seen == []
+    assert result["steps"] == ["router", "knowledge", "knowledge_tool"]
+
+
+def test_a_replan_with_no_new_steps_still_resynthesizes_with_the_rule():
+    synth = FakeSynthesizer()
+
+    result = run(CountingRoute(*TWO_STEPS), FakeCritic([2]), FakeReplanner(), synthesizer=synth)
+
+    assert len(synth.seen) == 2 and synth.seen[1]["replanned"] is True
+    assert [s["id"] for s in result["plan"]] == [1, 2]
+
+
+def test_the_critic_ignores_ids_outside_the_plan():
+    replanner = FakeReplanner(("knowledge", "x"))
+
+    result = run(CountingRoute(*TWO_STEPS), FakeCritic([7]), replanner)
+
+    assert replanner.seen == [] and result["uncovered"] == []
+
+
+def test_an_escalated_step_skips_the_critic():
+    def escalating_support(state):
+        return {"answer": "", "escalation_reason": "terminal blocked", "steps": ["support"]}
+
+    critic = FakeCritic([1])
+
+    run(CountingRoute(*TWO_STEPS), critic, support=escalating_support)
+
+    assert critic.seen == []
