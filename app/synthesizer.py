@@ -25,11 +25,24 @@ Rules:
   steps, product details or links that aren't in the answers.
 - Keep every useful detail of each answer, in a natural order; don't repeat greetings or sign-offs.
 - If one or more parts couldn't be found or answered, say so once, in one plain statement
-  naming those parts, instead of one "not found" per part.
+  naming those parts, instead of one "not found" per part.{missing}
 - Reply in the SAME language as the Merchant's latest Message, whatever the language of the answers. """ + LANGUAGE_RULE + """
 
 The parts and their answers:
 {parts}"""
+
+
+# After a Replan (ADR 0007): some parts were asked again; whatever is still missing is said plainly.
+MISSING_PARTS_RULE = (
+    "- Some parts were asked a second time. State plainly any part of the Message that the answers\n"
+    "  below still don't answer, so the Merchant knows what is missing."
+)
+
+
+def system_prompt(state: GraphState) -> str:
+    """The Synthesizer prompt; after a Replan it adds the missing-parts rule."""
+    missing = "\n" + MISSING_PARTS_RULE if state.get("replanned") else ""
+    return PROMPT.format(parts=format_parts(state), missing=missing)
 
 
 def format_parts(state: GraphState) -> str:
@@ -44,7 +57,7 @@ def make_synthesizer(model: BaseChatModel) -> Node:
     def synthesize(state: GraphState) -> dict:
         update = {"answer": "", "steps": [SYNTHESIZER_STEP], "tokens": 0}
         try:
-            reply = model.invoke([SystemMessage(PROMPT.format(parts=format_parts(state))), *conversation_messages(state)])
+            reply = model.invoke([SystemMessage(system_prompt(state)), *conversation_messages(state)])
         except Exception as exc:
             log.warning("Synthesizer model call failed: %r", exc)
             return update

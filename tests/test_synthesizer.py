@@ -3,7 +3,7 @@
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.graph import build_graph
-from app.synthesizer import make_synthesizer
+from app.synthesizer import MISSING_PARTS_RULE, make_synthesizer
 from tests.test_executor import fake_specialist, plan_route
 
 
@@ -65,6 +65,16 @@ def test_a_model_error_gives_no_reply_and_the_graph_joins_the_step_answers(caplo
     assert result["answer"] == "support: offline?\n\nknowledge: wifi?"
     assert result["steps"][-1] == "synthesizer"
     assert "Synthesizer" in caplog.text
+
+
+def test_after_a_replan_the_prompt_says_to_state_plainly_what_is_still_unanswered():
+    first, after = FakeChatModel(), FakeChatModel()
+
+    make_synthesizer(first)(STATE)
+    make_synthesizer(after)({**STATE, "replanned": True})
+
+    assert MISSING_PARTS_RULE not in first.seen[0][0].text
+    assert MISSING_PARTS_RULE in after.seen[0][0].text
 
 
 def test_an_empty_model_reply_is_no_reply():
