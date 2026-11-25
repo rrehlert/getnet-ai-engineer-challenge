@@ -81,7 +81,8 @@ class ChatResponse(BaseModel):
     conversation_id: str | None = None
     # The Router Agent's Plan and its agents (Plan order, each once); empty when the graph didn't run.
     intents: list[Intent] = []
-    plan: list[PlanStep] = []
+    plan: list[PlanStep] = []  # the final Plan, Replan Steps included
+    replanned: bool = False  # the Router Agent replanned once for the Critic's gaps
 
 
 class ConversationSummary(BaseModel):
@@ -119,11 +120,13 @@ def load_default_index():
 
 
 def build_default_graph(index):
-    """The production graph: Router, Knowledge, Customer Support and Escalator Agents, and the Synthesizer."""
+    """The production graph: Router, Knowledge, Customer Support and Escalator Agents, the Synthesizer,
+    the Critic and the Replan, all on `LLM_MODEL`."""
+    from app.critic import make_critic
     from app.escalator import make_escalator
     from app.knowledge import default_web_search, make_knowledge, make_search_corpus
     from app.llm import make_chat_model
-    from app.router import make_router
+    from app.router import make_replanner, make_router
     from app.settings import get_settings
     from app.support import make_support
     from app.synthesizer import make_synthesizer
@@ -139,6 +142,7 @@ def build_default_graph(index):
         synthesizer=make_synthesizer(model),
         # Dependent Knowledge Steps: Corpus only, no web search (ADR 0007).
         knowledge_corpus=make_knowledge(model, tools, corpus_only=True),
+        critic=make_critic(model), replanner=make_replanner(model),
     )
 
 
@@ -495,6 +499,7 @@ def create_app(
             conversation_id=conversation_id,
             intents=plan_intents(result.get("plan", [])),
             plan=result.get("plan", []),
+            replanned=bool(result.get("replanned", False)),
         )
 
     def owner(caller: Annotated[Principal, Depends(principal)]) -> Principal:

@@ -181,3 +181,73 @@ def make_router(model: BaseChatModel) -> Node:
         return update
 
     return route
+
+
+REPLAN_PROMPT = """You are the Router Agent of Getnet's support assistant for merchants.
+You already split the Merchant's latest Message into a Plan of Steps, each Step was
+answered, and a check found that some Steps are still uncovered (unanswered, or only
+"not found"). Make a new Plan for the uncovered Steps ONLY: for each, either a reworded,
+more specific sub_question for the same agent, or the other specialist when it fits better.
+Don't repeat a Step that is already answered, and don't ask the same sub_question again
+unchanged. Return no Steps when nothing could help. Intents:
+
+""" + INTENT_POLICY + """
+
+Rules: `agent` is knowledge or support only. Number the new Steps 1, 2, 3...; `depends_on`
+may only point at a new support Step, from a new knowledge Step. Write each sub_question
+as a self-contained question in the SAME language as the Message. At most """ + str(MAX_STEPS) + """ Steps.
+Leave `reply` empty.
+
+{identity}
+
+The Plan and its answers:
+{steps}
+
+Uncovered: {uncovered}"""
+
+
+def format_plan_results(state: GraphState) -> str:
+    """Each Step with its agent, sub-question and answer, in Step order."""
+    results = state.get("step_results") or {}
+    lines = []
+    for s in state.get("plan") or []:
+        answer = (results.get(s["id"]) or {}).get("answer", "").strip() or "(no answer)"
+        lines.append(f"Step {s['id']} ({s['agent']}): {s['sub_question']}\nAnswer: {answer}")
+    return "\n\n".join(lines)
+
+
+def make_replanner(model: BaseChatModel) -> Node:
+    """The Replan: the Router Agent's second call, for the Critic's gaps only. Returns the new
+    Steps as `plan` (ids 1..n; the graph continues them after the existing ones). Unparseable
+    or empty output, or a model error → no new Steps (logged)."""
+    structured = model.with_structured_output(Plan, include_raw=True, method="function_calling")
+
+    def replan(state: GraphState) -> dict:
+        update = {"plan": [], "steps": ["router"], "tokens": 0}
+        identity = (
+            ANONYMOUS_IDENTITY if state["user_id"] is None else MERCHANT_IDENTITY.format(user_id=state["user_id"])
+        )
+        system = REPLAN_PROMPT.format(
+            identity=identity, steps=format_plan_results(state),
+            uncovered=", ".join(str(i) for i in state.get("uncovered") or []),
+        )
+        try:
+            result = structured.invoke([SystemMessage(system), *conversation_messages(state)])
+        except Exception as exc:
+            log.warning("Replan model call failed; no new Steps: %r", exc)
+            return update
+        usage = getattr(result.get("raw"), "usage_metadata", None) or {}
+        update["tokens"] = usage.get("total_tokens", 0)
+        parsed = result.get("parsed")
+        if result.get("parsing_error") is not None or not isinstance(parsed, Plan):
+            log.warning("Replan output unparseable; no new Steps")
+            return update
+        steps = [s for s in parsed.steps if s.agent not in ALONE_INTENTS]
+        if len(steps) < len(parsed.steps):
+            log.warning("Replan returned unsupported/human Steps; dropped")
+        if not steps:
+            log.warning("Replan returned no new Steps")
+            return update
+        return {**update, "plan": repair_plan(steps, state["message"])}
+
+    return replan
