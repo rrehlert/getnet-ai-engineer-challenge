@@ -25,7 +25,7 @@ def test_chat_returns_the_plan_and_its_intents_with_the_first_step_as_the_intent
     body = post(client_for(plan_to("support", "knowledge", "support", depends_on={2: [1]}))).json()
 
     assert body["intent"] == "support"
-    assert body["agent"] == "support"
+    assert body["agent"] == "router"  # a synthesized reply
     assert body["intents"] == ["support", "knowledge"]
     assert body["plan"] == [
         {"id": 1, "agent": "support", "sub_question": "part 1", "depends_on": []},

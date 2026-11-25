@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.graph import agent_for
+from app.graph import agent_for, is_multi_step
 from app.judge import JUDGES, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
@@ -340,7 +340,8 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
     if record["error"] is None:
         # As `/chat` reports it: the Escalator for an escalated Turn, the Router for refusals/login.
         result["agent"] = agent_for(
-            result["intent"], anonymous=scenario.user_id is None, escalated=result.get("handoff") is not None
+            result["intent"], anonymous=scenario.user_id is None, escalated=result.get("handoff") is not None,
+            synthesized=is_multi_step(result.get("plan")),
         )
     check = check_reply(result, scenario)
     record.update(

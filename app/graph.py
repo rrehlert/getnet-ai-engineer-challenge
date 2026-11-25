@@ -1,8 +1,10 @@
 """The LangGraph orchestration: Router Agent, then a specialist or END.
 
-The Router Agent returns a Plan of Steps (ADR 0007); the graph runs its first
-Step's specialist. Until the Executor (ticket 02), a Plan with 2 or more Steps
-runs only its first Step (logged).
+The Router Agent returns a Plan of Steps (ADR 0007). A one-Step Plan runs that
+Step's specialist on the whole Message (today's path). With 2 or more Steps, the
+Executor sends each Step to the step node (its specialist on the history plus the
+Step's sub-question), each result lands in its `step_results` slot, and the
+Synthesizer writes one reply from them.
 
 An anonymous visitor (`user_id` None, ADR 0005) never reaches the Customer
 Support Agent or the Escalator Agent: `support` and `human` go to the
@@ -25,6 +27,7 @@ from collections.abc import Callable, Iterable
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Send
 
 log = logging.getLogger(__name__)
 
@@ -34,13 +37,13 @@ Agent = Literal["router", "knowledge", "support", "escalator"]
 LOGIN_INTENTS: tuple[Intent, ...] = ("support", "human")
 
 
-def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False) -> Agent:
+def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False, synthesized: bool = False) -> Agent:
     """The Agent that answers an Intent: the Escalator for an escalated Turn (any Intent);
-    the Router itself refuses `unsupported` and answers an anonymous visitor's `support`
-    or `human` Message with the login reply."""
+    the Router itself for a synthesized reply (a Plan with 2 or more Steps), refuses
+    `unsupported` and answers an anonymous visitor's `support` or `human` Message with the login reply."""
     if escalated:
         return "escalator"
-    if intent == "unsupported" or (anonymous and intent in LOGIN_INTENTS):
+    if synthesized or intent == "unsupported" or (anonymous and intent in LOGIN_INTENTS):
         return "router"
     if intent == "human":
         return "escalator"
@@ -120,6 +123,26 @@ class HandoffBrief(TypedDict):
     language: str  # the Merchant's language
 
 
+class StepResult(TypedDict):
+    """One Step's outcome, in its slot of `step_results` (keyed by Step id)."""
+
+    agent: Intent
+    sub_question: str
+    answer: str
+    sources: list[Source]
+    evidence: list[Evidence]
+    escalation_reason: str  # "" when the Step didn't escalate
+    steps: list[str]  # this Step's own steps (also accumulated in the state's `steps`)
+    tokens: int
+
+
+def merge_step_results(
+    left: dict[int, StepResult] | None, right: dict[int, StepResult] | None
+) -> dict[int, StepResult]:
+    """Reducer for `step_results`: each Step writes its own slot, so parallel Steps never clash."""
+    return {**(left or {}), **(right or {})}
+
+
 class GraphState(TypedDict):
     message: str
     user_id: str | None  # the Merchant; None for an anonymous visitor
@@ -137,8 +160,18 @@ class GraphState(TypedDict):
     escalation_reason: NotRequired[str]
     # Set by the Escalator: the brief for the Handoff that `/chat` opens.
     handoff: NotRequired[HandoffBrief]
+    # Multi-step Plans only: each Step's result, by Step id (the Executor writes, the Synthesizer reads).
+    step_results: NotRequired[Annotated[dict[int, StepResult], merge_step_results]]
     steps: Annotated[list[str], operator.add]
     tokens: Annotated[int, operator.add]
+
+
+class StepTask(TypedDict):
+    """The input `Send` gives the step node: the Step, plus what its specialist sees of the state."""
+
+    step: PlanStep
+    user_id: str | None
+    history: list[HistoryTurn]
 
 
 Node = Callable[[GraphState], dict]
@@ -217,19 +250,123 @@ def _planned(route_fn: Node) -> Node:
             if intent is None:
                 raise ValueError("the Router set no Plan or Intent")
             plan = [{"id": 1, "agent": intent, "sub_question": state["message"], "depends_on": []}]
-        if len(plan) > 1:
-            # Multi-step execution is ticket 02 (Executor).
-            log.warning("Plan has %d Steps; running only the first Step for now", len(plan))
         return {**update, "plan": plan, "plan_type": plan_type(plan), "intent": plan[0]["agent"]}
 
     return node
 
 
-def _next(state: GraphState) -> str:
-    """After the Router: the first Step's node, except `support` / `human` without a Merchant → `login`."""
+STEP_NODE = "step"  # the Executor's node: runs one Step of a multi-step Plan
+SYNTHESIZER_STEP = "synthesizer"
+
+
+def is_multi_step(plan: list[PlanStep] | None) -> bool:
+    """A Plan the Executor runs (2 or more Steps), with a synthesized reply."""
+    return len(plan or []) >= 2
+
+
+def ordered_results(state: GraphState) -> list[tuple[int, StepResult]]:
+    """The Step results in Step id order."""
+    return sorted((state.get("step_results") or {}).items())
+
+
+def joined_answers(state: GraphState) -> str:
+    """The Step answers, in Step order, separated by a blank line."""
+    return "\n\n".join(r["answer"].strip() for _, r in ordered_results(state) if r["answer"].strip())
+
+
+def fallback_synthesizer(state: GraphState) -> dict:
+    """The Synthesizer without a model: the Step answers joined."""
+    return {"answer": joined_answers(state), "steps": [SYNTHESIZER_STEP]}
+
+
+def _send_steps(state: GraphState, steps: list[PlanStep]) -> list[Send]:
+    """One `Send` to the step node per Step, carrying what its specialist sees."""
+    return [
+        Send(STEP_NODE, {"step": step, "user_id": state["user_id"], "history": state.get("history", [])})
+        for step in steps
+    ]
+
+
+def step_state(task: StepTask) -> GraphState:
+    """What a Step's specialist sees: the history, and the Step's sub-question as the current Message."""
+    step = task["step"]
+    return {
+        "message": step["sub_question"],
+        "user_id": task["user_id"],
+        "history": task["history"],
+        "intent": step["agent"],
+        "steps": [],
+        "tokens": 0,
+    }
+
+
+def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
+    """Run one Step: its specialist (by Step agent) on `step_state(task)`; an anonymous
+    visitor's `support` / `human` Step gets the login reply, no model. Returns the Step's
+    slot in `step_results`, plus its `steps` and `tokens` for the state's totals."""
+    step = task["step"]
+    if step["agent"] in LOGIN_INTENTS and task["user_id"] is None:
+        node = login_reply
+    elif step["agent"] in specialists:
+        node = specialists[step["agent"]]
+    else:
+        raise ValueError(f"no specialist runs a {step['agent']!r} Step")
+    update = node(step_state(task))
+    steps, tokens = update.get("steps", []), update.get("tokens", 0)
+    result: StepResult = {
+        "agent": step["agent"],
+        "sub_question": step["sub_question"],
+        "answer": update.get("answer", ""),
+        "sources": update.get("sources", []),
+        "evidence": update.get("evidence", []),
+        "escalation_reason": specialist_reason(update),
+        "steps": steps,
+        "tokens": tokens,
+    }
+    return {"step_results": {step["id"]: result}, "steps": steps, "tokens": tokens}
+
+
+def _step_node(specialists: dict[str, Node]) -> Callable[[StepTask], dict]:
+    """The Executor's step node over these specialists."""
+
+    def node(task: StepTask) -> dict:
+        return run_step(task, specialists)
+
+    return node
+
+
+def _synthesized(synthesizer: Node) -> Node:
+    """The Synthesizer node: the reply from `synthesizer`; `sources` (deduplicated) and
+    `evidence` (concatenated) from every Step, in Step order."""
+
+    def node(state: GraphState) -> dict:
+        results = [r for _, r in ordered_results(state)]
+        update = synthesizer(state)
+        if not (update.get("answer") or "").strip():
+            log.warning("Synthesizer gave no reply; joining the Step answers")
+            update = {**update, "answer": joined_answers(state)}
+        return {
+            **update,
+            "sources": dedup_sources(s for r in results for s in r["sources"]),
+            "evidence": [e for r in results for e in r["evidence"]],
+        }
+
+    return node
+
+
+def _after_synthesizer(state: GraphState) -> str:
+    """After the Synthesizer: done. The Critic (ticket 04) and escalation across Steps (05) extend this."""
+    return END
+
+
+def _next(state: GraphState) -> str | list[Send]:
+    """After the Router. One Step: that Step's node, except `support` / `human` without a
+    Merchant → `login` (today's path). Two or more: the Executor, one `Send` per Step."""
     plan = state.get("plan")
     if not plan:
         raise ValueError("the Router set no Plan")
+    if is_multi_step(plan):
+        return _send_steps(state, plan)
     intent = plan[0]["agent"]
     if intent in LOGIN_INTENTS and state["user_id"] is None:
         return LOGIN_STEP
@@ -263,14 +400,24 @@ def _never_empty(specialist: Node) -> Node:
     return node
 
 
-def build_graph(route_fn: Node, knowledge: Node, support: Node, escalator: Node = fallback_escalator):
-    """Compile the graph. Inject fakes for any node in tests; `escalator` defaults to the model-free fallback."""
+def build_graph(
+    route_fn: Node,
+    knowledge: Node,
+    support: Node,
+    escalator: Node = fallback_escalator,
+    synthesizer: Node = fallback_synthesizer,
+):
+    """Compile the graph. Inject fakes for any node in tests; `escalator` and `synthesizer`
+    default to their model-free fallbacks."""
+    knowledge, support = _never_empty(knowledge), _never_empty(support)
     builder = StateGraph(GraphState)
     builder.add_node("router", _planned(route_fn))
-    builder.add_node("knowledge", _never_empty(knowledge))
-    builder.add_node("support", _never_empty(support))
+    builder.add_node("knowledge", knowledge)
+    builder.add_node("support", support)
     builder.add_node(LOGIN_STEP, login_reply)
     builder.add_node(ESCALATOR_STEP, escalator)
+    builder.add_node(STEP_NODE, _step_node({"knowledge": knowledge, "support": support}), input_schema=StepTask)
+    builder.add_node(SYNTHESIZER_STEP, _synthesized(synthesizer))
 
     builder.add_edge(START, "router")
     builder.add_conditional_edges(
@@ -281,6 +428,7 @@ def build_graph(route_fn: Node, knowledge: Node, support: Node, escalator: Node 
             "support": "support",
             LOGIN_STEP: LOGIN_STEP,
             ESCALATOR_STEP: ESCALATOR_STEP,
+            STEP_NODE: STEP_NODE,
             "unsupported": END,
         },
     )
@@ -288,4 +436,6 @@ def build_graph(route_fn: Node, knowledge: Node, support: Node, escalator: Node 
     for specialist in ("knowledge", "support"):
         builder.add_conditional_edges(specialist, _after_specialist, {ESCALATOR_STEP: ESCALATOR_STEP, END: END})
     builder.add_edge(ESCALATOR_STEP, END)
+    builder.add_edge(STEP_NODE, SYNTHESIZER_STEP)
+    builder.add_conditional_edges(SYNTHESIZER_STEP, _after_synthesizer, {END: END})
     return builder.compile()

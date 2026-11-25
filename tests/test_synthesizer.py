@@ -1,0 +1,74 @@
+"""The Synthesizer on a fake chat model: one call, the Step answers in, one reply out."""
+
+from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
+
+from app.graph import build_graph
+from app.synthesizer import make_synthesizer
+from tests.test_executor import fake_specialist, plan_route
+
+
+class FakeChatModel:
+    def __init__(self, reply="Caixa 1 is offline because X. For Wi-Fi, do Y.", tokens=11, error=None):
+        self.reply, self.tokens, self.error, self.seen = reply, tokens, error, []
+
+    def invoke(self, messages):
+        self.seen.append(messages)
+        if self.error is not None:
+            raise self.error
+        return AIMessage(
+            content=self.reply,
+            usage_metadata={"input_tokens": self.tokens, "output_tokens": 0, "total_tokens": self.tokens},
+        )
+
+
+STATE = {
+    "message": "Por que a Caixa 1 está offline, e como configuro o Wi-Fi?",
+    "user_id": "cliente1988",
+    "history": [{"role": "user", "content": "oi"}, {"role": "assistant", "content": "olá"}],
+    "step_results": {
+        2: {"agent": "knowledge", "sub_question": "Como configuro o Wi-Fi?", "answer": "Menu > Wi-Fi.",
+            "sources": [], "evidence": [], "escalation_reason": "", "steps": [], "tokens": 0},
+        1: {"agent": "support", "sub_question": "Por que a Caixa 1 está offline?", "answer": "Sem sinal desde ontem.",
+            "sources": [], "evidence": [], "escalation_reason": "", "steps": [], "tokens": 0},
+    },
+    "steps": [],
+    "tokens": 0,
+}
+
+
+def test_one_call_with_every_step_sub_question_and_answer_then_the_conversation():
+    model = FakeChatModel()
+
+    update = make_synthesizer(model)(STATE)
+
+    assert update == {"answer": "Caixa 1 is offline because X. For Wi-Fi, do Y.", "steps": ["synthesizer"],
+                      "tokens": 11}
+    [messages] = model.seen
+    system, *conversation = messages
+    assert isinstance(system, SystemMessage)
+    # Step order, each sub-question with its answer.
+    text = system.text
+    assert text.index("Por que a Caixa 1 está offline?") < text.index("Sem sinal desde ontem.") \
+        < text.index("Como configuro o Wi-Fi?") < text.index("Menu > Wi-Fi.")
+    assert "language" in text.lower()
+    assert [m.text for m in conversation] == ["oi", "olá", STATE["message"]]
+    assert isinstance(conversation[-1], HumanMessage)
+
+
+def test_a_model_error_gives_no_reply_and_the_graph_joins_the_step_answers(caplog):
+    synthesizer = make_synthesizer(FakeChatModel(error=RuntimeError("provider down")))
+    graph = build_graph(plan_route(("support", "offline?"), ("knowledge", "wifi?")),
+                        fake_specialist("knowledge"), fake_specialist("support"), synthesizer=synthesizer)
+
+    result = graph.invoke({"message": "both?", "user_id": "cliente1988"})
+
+    assert result["answer"] == "support: offline?\n\nknowledge: wifi?"
+    assert result["steps"][-1] == "synthesizer"
+    assert "Synthesizer" in caplog.text
+
+
+def test_an_empty_model_reply_is_no_reply():
+    update = make_synthesizer(FakeChatModel(reply="  "))(STATE)
+
+    assert update["answer"] == ""
+    assert update["tokens"] == 11
