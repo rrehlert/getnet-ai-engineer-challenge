@@ -100,8 +100,24 @@ def test_dataset_starts_with_the_original_scenarios():
     assert all(not s.intents_needed for s in scenarios[:13])
 
 
+DEPENDENT_MESSAGES = {
+    "Why was my last sale declined and how do I fix it?",
+    "Caixa 1 is offline: how do I set up Wi-Fi on that model?",
+}
+
+
+def test_dataset_has_two_dependent_scenarios_needing_support_then_knowledge():
+    dependent = [s for s in load_scenarios() if s.message in DEPENDENT_MESSAGES]
+
+    assert len(dependent) == 2
+    for s in dependent:
+        assert s.user_id == "cliente1988" and s.intent == "support"
+        assert s.intents_needed == ["support", "knowledge"]
+        assert len(s.facts) >= 3
+
+
 def test_dataset_has_mixed_questions_with_two_or_more_intents():
-    mixed = [s for s in load_scenarios() if s.intents_needed]
+    mixed = [s for s in load_scenarios() if s.intents_needed and s.message not in DEPENDENT_MESSAGES]
 
     assert 3 <= len(mixed) <= 4
     assert all(len(set(s.intents_needed)) >= 2 for s in mixed)
