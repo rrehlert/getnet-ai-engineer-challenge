@@ -24,6 +24,8 @@ from app.graph import (
     Priority,
     escalation_reason,
     fallback_brief,
+    is_multi_step,
+    ordered_results,
 )
 from app.judge import format_evidence
 from app.store import Turn
@@ -40,11 +42,12 @@ Intent: {intent}
 Evidence (tool output the Agents saw this Turn):
 {evidence}
 Sources (pages the Agents cited this Turn): {sources}
-
+{steps}
 Brief rules:
 - Use only what is in the Conversation, the reason, the Evidence and the Sources.
   Never invent amounts, dates, codes, account facts or steps that weren't taken.
-- `attempted`: what the Agents already tried or told the Merchant; "nothing yet" if nothing.
+- `attempted`: what the Agents already tried or told the Merchant (including any reply
+  already given this Turn); "nothing yet" if nothing.
 - `priority`: high when the Merchant can't sell or is losing money now, low for general
   questions, otherwise normal.
 - `language`: the language of the Merchant's Messages, e.g. pt-BR or en.
@@ -92,6 +95,20 @@ def rewrite_state(owner: str, turns: Sequence[Turn], brief: HandoffBrief) -> Gra
     }
 
 
+def format_steps(state: GraphState) -> str:
+    """A multi-step Plan's Steps (sub-question, escalated or answered) and the synthesized
+    reply the Merchant gets before the transfer; "" for one Step (its draft is discarded)."""
+    if not is_multi_step(state.get("plan")):
+        return ""
+    lines = ["Plan Steps this Turn (the Merchant's Message was split into these parts):"]
+    for i, r in ordered_results(state):
+        status = f"escalated: {r['escalation_reason']}" if r["escalation_reason"] else "answered"
+        lines.append(f"- Step {i} ({r['agent']}): {r['sub_question']} [{status}]")
+    lines.append("Reply already given to the Merchant for the answered parts (sent before the transfer message):")
+    lines.append((state.get("answer") or "").strip() or "(none)")
+    return "\n".join(lines) + "\n"
+
+
 def make_escalator(model: BaseChatModel) -> Node:
     # function_calling, as in the Router: unparseable output fills `parsing_error` instead of raising.
     structured = model.with_structured_output(EscalatorOutput, include_raw=True, method="function_calling")
@@ -102,6 +119,7 @@ def make_escalator(model: BaseChatModel) -> Node:
             intent=state.get("intent", "human"),
             evidence=format_evidence(state.get("evidence", [])),
             sources=json.dumps(state.get("sources", []), ensure_ascii=False),
+            steps=format_steps(state),
         )
         result = structured.invoke([SystemMessage(system), *conversation_messages(state)])
         usage = getattr(result.get("raw"), "usage_metadata", None) or {}

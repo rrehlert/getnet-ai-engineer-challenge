@@ -443,13 +443,34 @@ def escalated_steps(state: GraphState) -> list[int]:
 
 
 def _after_synthesizer(state: GraphState) -> str:
-    """After the Synthesizer: done after a Replan (no second Critic); done when a Step
-    escalated (ticket 05 sends this to the Escalator); otherwise the Critic."""
+    """After the Synthesizer: the Escalator when a Step escalated (no Critic, no Replan);
+    done after a Replan (no second Critic); otherwise the Critic."""
+    if escalated_steps(state):
+        return ESCALATOR_STEP
     if state.get("replanned"):
         return END
-    if escalated_steps(state):
-        return END
     return CRITIC_STEP
+
+
+def step_reasons(state: GraphState) -> str:
+    """The escalated Steps' reasons, in Step order, separated by "; "."""
+    return "; ".join(r["escalation_reason"] for _, r in ordered_results(state) if r["escalation_reason"])
+
+
+def _escalating(escalator: Node) -> Node:
+    """The Escalator node. One Step (or the Merchant asking for a person): `escalator` as is.
+    A multi-step Plan with escalated Steps: `escalator` sees the escalated Steps' reasons
+    (the state already holds every Step's Evidence and Sources from the Synthesizer), and the
+    Merchant gets the synthesized reply, a blank line, then the transfer message."""
+
+    def node(state: GraphState) -> dict:
+        if not (is_multi_step(state.get("plan")) and escalated_steps(state)):
+            return escalator(state)
+        update = escalator({**state, "escalation_reason": step_reasons(state)})
+        parts = [(state.get("answer") or "").strip(), (update.get("answer") or "").strip()]
+        return {**update, "answer": "\n\n".join(p for p in parts if p)}
+
+    return node
 
 
 def _after_critic(state: GraphState) -> str:
@@ -549,7 +570,7 @@ def build_graph(
     builder.add_node("knowledge", knowledge)
     builder.add_node("support", support)
     builder.add_node(LOGIN_STEP, login_reply)
-    builder.add_node(ESCALATOR_STEP, escalator)
+    builder.add_node(ESCALATOR_STEP, _escalating(escalator))
     builder.add_node(STEP_NODE, _step_node(specialists), input_schema=StepTask)
     builder.add_node(EXECUTOR_NODE, lambda state: {})
     builder.add_node(SYNTHESIZER_STEP, _synthesized(synthesizer))
@@ -577,7 +598,9 @@ def build_graph(
     builder.add_conditional_edges(
         EXECUTOR_NODE, _after_steps, {STEP_NODE: STEP_NODE, SYNTHESIZER_STEP: SYNTHESIZER_STEP}
     )
-    builder.add_conditional_edges(SYNTHESIZER_STEP, _after_synthesizer, {CRITIC_STEP: CRITIC_STEP, END: END})
+    builder.add_conditional_edges(
+        SYNTHESIZER_STEP, _after_synthesizer, {ESCALATOR_STEP: ESCALATOR_STEP, CRITIC_STEP: CRITIC_STEP, END: END}
+    )
     builder.add_conditional_edges(CRITIC_STEP, _after_critic, {REPLAN_STEP: REPLAN_STEP, END: END})
     builder.add_edge(REPLAN_STEP, EXECUTOR_NODE)  # the new Steps are the ready ones; none → Synthesizer
     return builder.compile()
