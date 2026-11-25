@@ -42,13 +42,13 @@ class FakeReplanner:
         }
 
 
-def run(route, critic, replanner=None, synthesizer=None, knowledge=None, support=None):
+def run(route, critic, replanner=None, synthesizer=None, knowledge=None, support=None, user_id="cliente1988"):
     knowledge = knowledge or fake_specialist("knowledge")
     graph = build_graph(
         route, knowledge, support or fake_specialist("support"), knowledge_corpus=knowledge,
         synthesizer=synthesizer or FakeSynthesizer(), critic=critic, replanner=replanner or FakeReplanner(),
     )
-    return graph.invoke({"message": "Why is Caixa 1 offline, and how do I set up Wi-Fi?", "user_id": "cliente1988"})
+    return graph.invoke({"message": "Why is Caixa 1 offline, and how do I set up Wi-Fi?", "user_id": user_id})
 
 
 TWO_STEPS = (("support", "Why is Caixa 1 offline?"), ("knowledge", "How do I set up Wi-Fi?"))
@@ -200,3 +200,22 @@ def test_an_escalated_step_skips_the_critic():
     run(CountingRoute(*TWO_STEPS), critic, support=escalating_support)
 
     assert critic.seen == []
+
+
+def test_an_anonymous_visitor_login_step_is_never_a_gap():
+    # The login reply is the answer an anonymous visitor's account Step gets: never replanned.
+    critic, replanner = FakeCritic([1, 2]), FakeReplanner(("support", "again?"))
+
+    result = run(CountingRoute(*TWO_STEPS), critic, replanner, user_id=None)
+
+    assert [s["id"] for s in critic.seen[0]["plan"]] == [2]  # the Critic checks the Knowledge Step only
+    assert result["uncovered"] == [2]
+
+
+def test_an_anonymous_plan_of_login_steps_only_never_calls_the_critic():
+    critic, replanner = FakeCritic([1, 2]), FakeReplanner(("support", "again?"))
+
+    result = run(CountingRoute(("support", "a?"), ("support", "b?")), critic, replanner, user_id=None)
+
+    assert critic.seen == [] and replanner.seen == []
+    assert not result.get("replanned")

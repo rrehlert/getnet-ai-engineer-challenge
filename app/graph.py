@@ -209,6 +209,11 @@ def login_reply(state: GraphState) -> dict:
     return {"answer": LOGIN_REPLY, "sources": [], "steps": [LOGIN_STEP]}
 
 
+def is_login_step(step: PlanStep, user_id: str | None) -> bool:
+    """An anonymous visitor's `support` / `human` Step: answered by the login reply, no model."""
+    return step["agent"] in LOGIN_INTENTS and user_id is None
+
+
 # The Merchant is told this when the Escalator's model gives no usable transfer message.
 TRANSFER_FALLBACK = (
     "Vou transferir você para um atendente. Você pode continuar escrevendo enquanto aguarda. "
@@ -352,7 +357,7 @@ def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
     visitor's `support` / `human` Step gets the login reply, no model. Returns the Step's
     slot in `step_results`, plus its `steps` and `tokens` for the state's totals."""
     step = task["step"]
-    if step["agent"] in LOGIN_INTENTS and task["user_id"] is None:
+    if is_login_step(step, task["user_id"]):
         node = login_reply
     elif step["agent"] == "knowledge" and step["depends_on"]:
         # Corpus only (ADR 0007): a Step that may carry account data never reaches the web.
@@ -429,11 +434,16 @@ def always_covered(state: GraphState) -> dict:
 
 
 def _criticized(critic: Node) -> Node:
-    """The Critic node: `uncovered` keeps only ids of the Plan's Steps, each once, in order."""
+    """The Critic node: `critic` checks the Plan's Steps except login-answered ones (covered by
+    the login reply; no checked Steps → no call); `uncovered` keeps only ids of the checked
+    Steps, each once, in order."""
 
     def node(state: GraphState) -> dict:
-        update = critic(state)
-        ids = {s["id"] for s in state.get("plan") or []}
+        checked = [s for s in state.get("plan") or [] if not is_login_step(s, state["user_id"])]
+        if not checked:
+            return {"uncovered": []}
+        update = critic({**state, "plan": checked})
+        ids = {s["id"] for s in checked}
         uncovered = sorted({i for i in update.get("uncovered") or [] if i in ids})
         return {**update, "uncovered": uncovered}
 
