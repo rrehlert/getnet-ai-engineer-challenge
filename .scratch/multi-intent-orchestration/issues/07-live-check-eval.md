@@ -1,0 +1,17 @@
+# 07: Live check, eval re-run, README
+
+**What to build:** Show on real models that Mixed questions are answered in full, without regressing single-topic ones, and document it.
+
+- Throwaway stack. `scripts/scenarios.py`: the 4 labelled Mixed + 2 dependent scenarios; check the Plans, the dependent Step's Corpus-only search (no `web_search` in its steps), the Critic/Replan behaviour, and an escalation across Steps by hand.
+- `uv run python -m scripts.eval` vs `evals/baseline.json`; the thresholds from the spec, decided before the run.
+- README: graph diagram, orchestration section (Plan, Executor, Synthesizer, Critic, Replan; why not a supervisor; privacy of the dependent Step), `/chat` `intents`/`plan`, results by plan type, limitations. Diary entry.
+
+**Blocked by:** 01, 02, 03, 04, 05, 06
+
+**Status:** ready-for-human
+
+- [ ] Live check notes with trace ids in the diary
+- [ ] Eval results saved; thresholds reported pass/fail as they came out
+- [ ] README updated (off the clock)
+
+## Comments
