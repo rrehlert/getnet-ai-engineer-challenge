@@ -29,7 +29,7 @@ A Getnet staff member who logs in with role `operator` (not a Merchant). Operato
 _Avoid_: Agent (taken by the AI Agents), admin, attendant
 
 **Intent**:
-The Router Agent's classification of a Message: `knowledge`, `support`, `human` (the Merchant asks for a person), or `unsupported`.
+What a part of a Message needs: `knowledge`, `support`, `human` (the Merchant asks for a person), or `unsupported`. Each Step of a Plan has one; the first Step's Intent is the Message's primary Intent (the one stored on the Turn).
 _Avoid_: Category, route, topic
 
 **Mode**:
@@ -50,8 +50,10 @@ _Avoid_: Summary, ticket description, handover note
 
 ## Agents
 
+An Agent is a part of the system where a model chooses actions or control flow (tools to call, which specialists run). A model call that only transforms or checks text, such as the Synthesizer or the Critic, is a step of a workflow, not an Agent.
+
 **Router Agent**:
-The entry point. It assigns each Message an Intent and either hands it to a specialist or refuses it itself when it is unsupported.
+The entry point and owner of the workflow. It plans the Steps that answer a Message (which specialists, what each answers, in what order), or refuses the Message itself when it is unsupported. When the Critic finds a gap, it replans once.
 _Avoid_: Orchestrator, classifier, supervisor
 
 **Knowledge Agent**:
@@ -65,6 +67,32 @@ _Avoid_: Support bot, account agent, helpdesk
 **Escalator Agent**:
 The fourth Agent. On an Escalation it writes the Handoff Brief and tells the Merchant, in their language, that they are being transferred. It summarises; it does not investigate or call tools.
 _Avoid_: Handoff agent, human agent, escalation bot
+
+## Orchestration
+
+**Plan**:
+The Router Agent's decision for a Message: up to 3 Steps. `unsupported` and `human` are always a Plan's only Step. A one-Step Plan runs exactly as a single specialist did before.
+_Avoid_: Route, workflow, task list
+
+**Step**:
+One part of a Plan: an id, the Agent that answers it, its sub-question, and optionally the Step it depends on (only Customer Support → Knowledge, one link). A dependent Step gets the earlier Step's answer and searches the Corpus only, never the web.
+_Avoid_: Task, subtask, sub-intent
+
+**Executor**:
+The graph code that runs a Plan's Steps: independent Steps in parallel, a dependent Step after the Step it depends on. No model.
+_Avoid_: Runner, dispatcher, supervisor
+
+**Synthesizer**:
+The model step that turns the answers of a Plan with 2 or more Steps into one reply in the Merchant's language, with the Sources of every Step. It adds no facts of its own.
+_Avoid_: Aggregator, merger, combiner
+
+**Critic**:
+The model step that checks each sub-question of a Plan with 2 or more Steps against the drafted reply and lists the Steps left uncovered (unanswered or "not found"). It reports; it decides nothing.
+_Avoid_: Verifier, reviewer, judge (Judges rate replies after they are sent)
+
+**Replan**:
+The Router Agent's second Plan for a Message, made once when the Critic reports a gap, for the uncovered parts only. Whatever is still missing after it is stated plainly in the reply.
+_Avoid_: Retry, loop, reflection
 
 ## Knowledge
 
@@ -105,7 +133,7 @@ A 0–1 rating of one Message under one Judge Type. A score below 0.7 is flagged
 _Avoid_: Eval score, rating, confidence
 
 **Mixed question**:
-A Message that needs more than one specialist to answer fully, e.g. a Terminal that is offline plus how to set up Wi-Fi (Customer Support and Knowledge). The Router picks one Intent per Message.
+A Message that needs more than one specialist to answer fully, e.g. a Terminal that is offline plus how to set up Wi-Fi (Customer Support and Knowledge). The Router Agent answers it with a Plan of several Steps.
 _Avoid_: Multi-intent message, compound question
 
 **Review flag**:
