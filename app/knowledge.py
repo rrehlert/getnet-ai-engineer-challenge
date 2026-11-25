@@ -118,11 +118,7 @@ Today is {today} ({weekday}).
 Tools:
 - search_corpus: Getnet's public pages (products, card machines, Pix, fees, receivables
   anticipation, FAQs). The pages are in Portuguese, so ALWAYS write the query in
-  Portuguese, even when the Message is in another language.
-- web_search: general facts that are not about Getnet, such as weather, exchange
-  rates or news.
-  Merchants are in Brazil: exchange rates are against the Brazilian real (BRL) unless
-  the Message names another currency.
+  Portuguese, even when the Message is in another language.{web_tool}
 
 Rules:
 - Ground every claim in what the tools returned. Never invent fees, rates, prices,
@@ -143,17 +139,33 @@ PROMPT = _BASE_PROMPT.replace(
 ) + "\n\n" + ESCALATION_RULE
 ANONYMOUS_PROMPT = _BASE_PROMPT.replace("{cant_resolve}", "")
 
+WEB_SEARCH = "web_search"
+_WEB_TOOL_LINE = """
+- web_search: general facts that are not about Getnet, such as weather, exchange
+  rates or news.
+  Merchants are in Brazil: exchange rates are against the Brazilian real (BRL) unless
+  the Message names another currency."""
 
-def build_prompt(today: date, anonymous: bool = False) -> str:
+
+def build_prompt(today: date, anonymous: bool = False, corpus_only: bool = False) -> str:
     prompt = ANONYMOUS_PROMPT if anonymous else PROMPT
-    return prompt.format(today=today.isoformat(), weekday=today.strftime("%A"))
+    return prompt.format(
+        today=today.isoformat(), weekday=today.strftime("%A"), web_tool="" if corpus_only else _WEB_TOOL_LINE
+    )
 
 
-def make_knowledge(model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today) -> Node:
+def make_knowledge(
+    model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today, corpus_only: bool = False
+) -> Node:
+    """The Knowledge Agent node. `corpus_only` (a dependent Knowledge Step, ADR 0007) drops the
+    `web_search` tool and its prompt line, so findings from account data never reach the web."""
+    if corpus_only:
+        tools = [t for t in tools if t.name != WEB_SEARCH]
+
     def agent(anonymous: bool):
         @dynamic_prompt
         def knowledge_prompt(request: ModelRequest) -> str:
-            return build_prompt(today(), anonymous)
+            return build_prompt(today(), anonymous, corpus_only)
 
         middleware: list = [knowledge_prompt, ToolCallLimitMiddleware(run_limit=KNOWLEDGE_TOOL_CALL_LIMIT)]
         if not anonymous:
