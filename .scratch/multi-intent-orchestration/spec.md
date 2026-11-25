@@ -1,6 +1,6 @@
 # Spec: Multi-intent orchestration
 
-Status: ready-for-agent
+Status: done
 
 Run: improvement run, see `IMPROVEMENT_RUN_DIARY.md` (session 6). Vocabulary: `GLOSSARY.md` (Plan, Step, Executor, Synthesizer, Critic, Replan, Router Agent, Intent, Mixed question). Decisions: `docs/adr/` (0007 planned graph with one bounded Replan; 0005 identity; 0006 takeover).
 Builds on: B1 coverage Judge and baseline (`evals/baseline.json`), B4 Escalation. Challenge: L21 Router Agent picks "which specialized agent (or sequence of agents)" and manages "the workflow and data flow between agents"; L5 agents "cooperate".

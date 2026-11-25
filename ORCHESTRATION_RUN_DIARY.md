@@ -65,4 +65,52 @@ Code review (Standards + Spec, two parallel reviewers), fixed:
 
 Left as the spec says: the Synthesizer, Critic and Replan fall back on model errors (joined answers / covered / no new Steps) instead of returning a 503.
 
-Not verified yet: none of the new prompts (Plan splitting, Synthesizer, Critic, Replan, multi-step Handoff Brief) has run on a real model. That is ticket 07.
+Before ticket 07, none of the new prompts (Plan splitting, Synthesizer, Critic, Replan, multi-step Handoff Brief) had run on a real model.
+
+### Ticket 07: live check (throwaway stack `aigt-smoke` on port 8001, 18:27–18:48)
+
+`scripts/scenarios.py` on all 24 scenarios (18:29–18:32): routing 23/24, facts 11/15.
+- Mixed [14]–[17]: parallel Plans with both Steps, all facts pass. [14] (Caixa 1 offline + Wi-Fi steps): the Critic flagged the Wi-Fi menu steps, one Replan added a Knowledge Step, the reply was then complete (trace `ad1d4a2abac44deda58401044488721a`).
+- Single-topic, anonymous and login paths as before.
+- **Problem 1:** [24] "Caixa 1 is offline: how do I set up Wi-Fi on that model?" got a one-Step Knowledge Plan: the Router read the account part as stated, not asked (trace `d73358e09c9d49f280835b0b00705d8c`).
+- **Problem 2:** [23] "Why was my last sale declined and how do I fix it?" got the right dependent Plan, but the dependent Knowledge Step called no tool: with Support's findings in hand it answered from them (trace `0e871ad335c346f8ba4f00e0f7024315`).
+
+Fixes (`addaf4d`, tests 541 → 545):
+- Plan prompt: a how-to that refers to the Merchant's own terminal, sale or account ("Caixa 1", "that model", "my last sale") gets a `support` Step first and a dependent `knowledge` Step, even when the account part is stated rather than asked.
+- Dependent (Corpus-only) Knowledge: a prompt rule (findings are account facts, not product knowledge; always search the Corpus; don't repeat them) and a `search_corpus_first` middleware that forces `tool_choice=search_corpus` on the first model call only.
+- Re-check, 3 runs each: [23] and [24] got Support → Knowledge (dependent) 3/3, the dependent Step searched the Corpus every time, never `web_search`.
+
+Post-run widening (`16fb291`): the [23] fix fact also accepts "another payment method | outra forma de pagamento". The fixture hint is "ask the customer for another card or Pix"; the model paraphrased it as "another payment method" in 2 of 3 runs. Changed after seeing results, so recorded here.
+
+By hand:
+- Escalation across Steps, 5 runs on 2 Messages (chargeback dispute + Pix; stolen Caixa 1 + Pix fee): 4/5 correct: Support escalates, Knowledge answers, the reply is the product answer plus the transfer message, Mode `waiting_human`, the Handoff Brief covers both parts. 1/5: the Router planned the whole chargeback + Pix Message as `unsupported` (Pix part dropped, refusal in Portuguese to an English Message).
+- Anonymous Mixed question (deposits today + receivables advance): Support → login hint once, Knowledge answers, Critic skips the login Step, no Replan.
+- Seen, not fixed: the Synthesizer writes "I couldn't find…" before the transfer message for the escalated part; one Brief gave a stolen terminal `priority: normal`; one answer Judge claimed an English Message was Portuguese.
+
+### Ticket 07: eval (18:49–19:04, `16fb291`, 3 runs × 24 scenarios = 72 runs, 0 errors)
+
+Thresholds, fixed before the run:
+
+| Threshold | Result | Target | |
+|---|---|---|---|
+| Mixed incomplete | 6/15 = 40% (baseline 92%, −52pp) | ≤40% | PASS |
+| Single-Step facts | 81% (baseline 81%) | ≥ baseline −5pp | PASS |
+| Single-Step routing | 100% | 100% | PASS |
+| Plan accuracy | 18/18 = 100% | ≥90% | PASS |
+
+By plan type:
+
+| Plan type | Runs | Coverage | Facts | Tokens/run | p50 | p90 |
+|---|---|---|---|---|---|---|
+| single | 54 | 0.88 | 81% | 3,914 | 4.5s | 11.5s |
+| parallel | 7 | 0.81 | 100% | 7,681 | 10.0s | 14.8s |
+| dependent | 11 | 0.87 | 55% | 9,608 | 17.2s | 28.1s |
+
+- Overall: routing 100%, facts 78% (−4pp: support −9pp, knowledge +8pp), `answer` 0.55 (+0.11), `coverage` 0.88 (+0.06), `route` 0.91. Tokens 370,828 (+2,011 per run). recall@4 12/14 (unchanged).
+- Mixed questions 15/72 = 21%; the coverage Judge agreed with the labelled Mixed scenarios 15/18.
+- Weak spots:
+  - The Router fix overshoots: [14] (3/3) and [15] (2/3), meant to run in parallel, got dependent Plans. Plan accuracy compares agent sets, so it passes, but those replies are serial (slower) and the route Judge scores them low (min 0.2).
+  - [24] facts 0/3: right Plan, but the reply drops "offline" and/or "2.4 GHz" from Support's tool output.
+  - [23] facts 1/3: "another card / payment method" still missing in 2 runs.
+- Decision (human): accept; the thresholds were fixed before the run and pass. Narrowing the dependent rule and a re-run are left as future work, not tuned after seeing results.
+- Results: `evals/results/20261125T214947Z.json` (gitignored). Baseline not replaced.
