@@ -2,11 +2,14 @@
 
 The Router Agent returns a Plan of Steps (ADR 0007). A one-Step Plan runs that
 Step's specialist on the whole Message (today's path). With 2 or more Steps, the
-Executor sends each Step to the step node (its specialist on the history plus the
+Executor sends each ready Step to the step node (its specialist on the history plus the
 Step's sub-question), each result lands in its `step_results` slot, and the
-Synthesizer writes one reply from them. The Critic lists the Steps that reply leaves
-uncovered; on a gap the Router Agent replans once (new Steps only), the new Steps run,
-and the Synthesizer writes the final reply, stating what is still missing.
+Synthesizer writes one reply from them. A dependent Step is sent only once its
+dependency's result is in; it gets that answer as findings, and a dependent Knowledge
+Step runs on the Corpus-only Knowledge Agent (no web search, ADR 0007). The Critic lists
+the Steps the reply leaves uncovered; on a gap the Router Agent replans once (new Steps
+only), the new Steps run, and the Synthesizer writes the final reply, stating what is
+still missing.
 
 An anonymous visitor (`user_id` None, ADR 0005) never reaches the Customer
 Support Agent or the Escalator Agent: `support` and `human` go to the
@@ -178,6 +181,8 @@ class StepTask(TypedDict):
     step: PlanStep
     user_id: str | None
     history: list[HistoryTurn]
+    # A dependent Step's usable dependency answers (text only, never Evidence); empty otherwise.
+    findings: NotRequired[list[str]]
 
 
 Node = Callable[[GraphState], dict]
@@ -262,7 +267,10 @@ def _planned(route_fn: Node) -> Node:
 
 
 STEP_NODE = "step"  # the Executor's node: runs one Step of a multi-step Plan
+# After every round of Steps: sends the Steps that became ready, else the Synthesizer.
+EXECUTOR_NODE = "executor"
 SYNTHESIZER_STEP = "synthesizer"
+KNOWLEDGE_CORPUS = "knowledge_corpus"  # the specialists key of the Corpus-only Knowledge Agent
 
 
 def is_multi_step(plan: list[PlanStep] | None) -> bool:
@@ -285,19 +293,52 @@ def fallback_synthesizer(state: GraphState) -> dict:
     return {"answer": joined_answers(state), "steps": [SYNTHESIZER_STEP]}
 
 
-def _send_steps(state: GraphState, steps: list[PlanStep]) -> list[Send]:
-    """One `Send` to the step node per Step, carrying what its specialist sees."""
-    return [
-        Send(STEP_NODE, {"step": step, "user_id": state["user_id"], "history": state.get("history", [])})
-        for step in steps
-    ]
+def usable_answer(result: StepResult) -> str:
+    """A Step's answer as a finding for a dependent Step: "" when it escalated, is empty,
+    or is a fixed fallback / login text (nothing the Step found)."""
+    answer = result["answer"].strip()
+    if result["escalation_reason"] or answer in ("", EMPTY_ANSWER_FALLBACK, LOGIN_REPLY):
+        return ""
+    return answer
+
+
+def ready_steps(plan: list[PlanStep], step_results: dict[int, StepResult] | None) -> list[PlanStep]:
+    """The Steps not yet run whose dependencies all have a result, in Plan order."""
+    done = step_results or {}
+    return [s for s in plan if s["id"] not in done and all(d in done for d in s["depends_on"])]
+
+
+def send_ready_steps(state: GraphState, plan: list[PlanStep] | None = None) -> list[Send]:
+    """The Executor's dispatch: one `Send` to the step node per ready Step (`ready_steps` of
+    `plan`, default the state's, against the state's `step_results`). A dependent Step's task
+    carries its dependencies' usable answers as `findings`. Empty when nothing is ready."""
+    results = state.get("step_results") or {}
+    sends = []
+    for step in ready_steps(plan if plan is not None else state.get("plan") or [], results):
+        findings = [a for a in (usable_answer(results[d]) for d in step["depends_on"]) if a]
+        task: StepTask = {"step": step, "user_id": state["user_id"], "history": state.get("history", []),
+                          "findings": findings}
+        sends.append(Send(STEP_NODE, task))
+    return sends
+
+
+FINDINGS_HEADER = "Findings from earlier Steps:"
+
+
+def step_message(task: StepTask) -> str:
+    """The Step's sub-question, followed by the findings block when it has findings."""
+    question, findings = task["step"]["sub_question"], task.get("findings") or []
+    if not findings:
+        return question
+    return "\n\n".join([question, FINDINGS_HEADER, *findings])
 
 
 def step_state(task: StepTask) -> GraphState:
-    """What a Step's specialist sees: the history, and the Step's sub-question as the current Message."""
+    """What a Step's specialist sees: the history, and the Step's sub-question (plus any
+    findings from the Steps it depends on) as the current Message."""
     step = task["step"]
     return {
-        "message": step["sub_question"],
+        "message": step_message(task),
         "user_id": task["user_id"],
         "history": task["history"],
         "intent": step["agent"],
@@ -313,6 +354,9 @@ def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
     step = task["step"]
     if step["agent"] in LOGIN_INTENTS and task["user_id"] is None:
         node = login_reply
+    elif step["agent"] == "knowledge" and step["depends_on"]:
+        # Corpus only (ADR 0007): a Step that may carry account data never reaches the web.
+        node = specialists[KNOWLEDGE_CORPUS]
     elif step["agent"] in specialists:
         node = specialists[step["agent"]]
     else:
@@ -358,6 +402,18 @@ def _synthesized(synthesizer: Node) -> Node:
         }
 
     return node
+
+
+def _after_steps(state: GraphState) -> str | list[Send]:
+    """After a round of Steps (the executor node runs once, all results merged): the Steps
+    that became ready, else the Synthesizer."""
+    sends = send_ready_steps(state)
+    if sends:
+        return sends
+    unrun = [s["id"] for s in state.get("plan") or [] if s["id"] not in (state.get("step_results") or {})]
+    if unrun:
+        log.warning("Steps %s can never run (unmet dependencies); synthesizing without them", unrun)
+    return SYNTHESIZER_STEP
 
 
 CRITIC_STEP = "critic"
@@ -429,18 +485,6 @@ def _replanned(replanner: Node) -> Node:
     return node
 
 
-def pending_steps(state: GraphState) -> list[PlanStep]:
-    """The Plan's Steps that have no result yet."""
-    done = state.get("step_results") or {}
-    return [s for s in state.get("plan") or [] if s["id"] not in done]
-
-
-def _after_replan(state: GraphState) -> str | list[Send]:
-    """The Replan's new Steps through the Executor; none → straight to the Synthesizer."""
-    steps = pending_steps(state)
-    return _send_steps(state, steps) if steps else SYNTHESIZER_STEP
-
-
 def _next(state: GraphState) -> str | list[Send]:
     """After the Router. One Step: that Step's node, except `support` / `human` without a
     Merchant → `login` (today's path). Two or more: the Executor, one `Send` per Step."""
@@ -448,7 +492,7 @@ def _next(state: GraphState) -> str | list[Send]:
     if not plan:
         raise ValueError("the Router set no Plan")
     if is_multi_step(plan):
-        return _send_steps(state, plan)
+        return send_ready_steps(state, plan)
     intent = plan[0]["agent"]
     if intent in LOGIN_INTENTS and state["user_id"] is None:
         return LOGIN_STEP
@@ -488,19 +532,26 @@ def build_graph(
     support: Node,
     escalator: Node = fallback_escalator,
     synthesizer: Node = fallback_synthesizer,
+    knowledge_corpus: Node | None = None,
     critic: Node = always_covered,
     replanner: Node = no_replan,
 ):
     """Compile the graph. Inject fakes for any node in tests; `escalator`, `synthesizer`,
-    `critic` (always covered) and `replanner` (no new Steps) default to model-free fallbacks."""
+    `critic` (always covered) and `replanner` (no new Steps) default to model-free fallbacks.
+    `knowledge_corpus` (the Knowledge Agent built without web search, ADR 0007) runs
+    dependent Knowledge Steps; production must pass it. It defaults to `knowledge` only so
+    test fakes need not."""
     knowledge, support = _never_empty(knowledge), _never_empty(support)
+    knowledge_corpus = _never_empty(knowledge_corpus) if knowledge_corpus is not None else knowledge
+    specialists = {"knowledge": knowledge, "support": support, KNOWLEDGE_CORPUS: knowledge_corpus}
     builder = StateGraph(GraphState)
     builder.add_node("router", _planned(route_fn))
     builder.add_node("knowledge", knowledge)
     builder.add_node("support", support)
     builder.add_node(LOGIN_STEP, login_reply)
     builder.add_node(ESCALATOR_STEP, escalator)
-    builder.add_node(STEP_NODE, _step_node({"knowledge": knowledge, "support": support}), input_schema=StepTask)
+    builder.add_node(STEP_NODE, _step_node(specialists), input_schema=StepTask)
+    builder.add_node(EXECUTOR_NODE, lambda state: {})
     builder.add_node(SYNTHESIZER_STEP, _synthesized(synthesizer))
     builder.add_node(CRITIC_STEP, _criticized(critic))
     builder.add_node(REPLAN_STEP, _replanned(replanner))
@@ -522,8 +573,11 @@ def build_graph(
     for specialist in ("knowledge", "support"):
         builder.add_conditional_edges(specialist, _after_specialist, {ESCALATOR_STEP: ESCALATOR_STEP, END: END})
     builder.add_edge(ESCALATOR_STEP, END)
-    builder.add_edge(STEP_NODE, SYNTHESIZER_STEP)
+    builder.add_edge(STEP_NODE, EXECUTOR_NODE)
+    builder.add_conditional_edges(
+        EXECUTOR_NODE, _after_steps, {STEP_NODE: STEP_NODE, SYNTHESIZER_STEP: SYNTHESIZER_STEP}
+    )
     builder.add_conditional_edges(SYNTHESIZER_STEP, _after_synthesizer, {CRITIC_STEP: CRITIC_STEP, END: END})
     builder.add_conditional_edges(CRITIC_STEP, _after_critic, {REPLAN_STEP: REPLAN_STEP, END: END})
-    builder.add_conditional_edges(REPLAN_STEP, _after_replan, {STEP_NODE: STEP_NODE, SYNTHESIZER_STEP: SYNTHESIZER_STEP})
+    builder.add_edge(REPLAN_STEP, EXECUTOR_NODE)  # the new Steps are the ready ones; none → Synthesizer
     return builder.compile()

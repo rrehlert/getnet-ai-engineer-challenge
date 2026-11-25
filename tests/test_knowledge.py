@@ -221,3 +221,37 @@ def test_prior_turns_reach_the_model_as_messages_before_the_current_message():
     ]
     assert update["answer"] == "Sim, a Smart aceita aproximação."
     assert update["evidence"] == []
+
+
+def both_tools():
+    return [make_search_corpus(FakeIndex(PIX_HITS), threshold=0.43), make_web_search(None, lambda q: [])]
+
+
+def test_a_corpus_only_agent_has_no_web_search_tool_nor_prompt_line():
+    # A dependent Knowledge Step (ADR 0007): account data must never reach the web.
+    model = scripted(final("ok"))
+
+    make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": "u"})
+
+    assert set(model.bound) == {"search_corpus", "escalate_to_human"}
+    system = model.seen[0][0]
+    assert "web_search" not in system.content
+    assert "search_corpus" in system.content
+
+
+def test_the_regular_agent_still_has_web_search():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "wifi", "user_id": "u"})
+
+    assert "web_search" in model.bound
+    assert "web_search" in model.seen[0][0].content
+
+
+def test_an_anonymous_corpus_only_agent_has_only_search_corpus():
+    model = scripted(final("ok"))
+
+    make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": None})
+
+    assert model.bound == ("search_corpus",)
+    assert "web_search" not in model.seen[0][0].content
