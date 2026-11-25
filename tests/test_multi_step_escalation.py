@@ -63,3 +63,57 @@ def test_a_step_that_escalates_still_lets_the_other_answer_then_the_escalator_ge
     assert result["answer"] == "Wi-Fi: open Settings > Network.\n\n" + TRANSFER
     assert result["handoff"] == BRIEF
     assert result["steps"][-2:] == ["synthesizer", "escalator"]
+
+
+def test_no_critic_call_when_a_step_escalated():
+    critic = FakeCritic()
+
+    run(critic=critic)
+
+    assert critic.seen == []
+
+
+def test_two_escalated_steps_give_the_escalator_both_reasons():
+    def escalating_knowledge(state):
+        return {"answer": "", "escalation_reason": "chargeback not in the Corpus", "steps": ["knowledge"]}
+
+    escalator = SpyEscalator()
+
+    run(escalator=escalator, knowledge=escalating_knowledge)
+
+    [state] = escalator.states
+    assert state["escalation_reason"] == "terminal blocked; needs a replacement; chargeback not in the Corpus"
+
+
+@pytest.fixture
+def store(tmp_path):
+    return Store(tmp_path / "conversations.db")
+
+
+def test_chat_stores_one_assistant_turn_with_reply_and_transfer_and_opens_a_handoff(store):
+    body = chat(client_with(store, graph()), "Why is Caixa 1 offline, and how do I set up Wi-Fi?").json()
+
+    expected = "Wi-Fi: open Settings > Network.\n\n" + TRANSFER
+    assert body["answer"] == expected
+    assert body["mode"] == "waiting_human"
+    assert body["agent"] == "escalator"
+    turns = store.turns(body["conversation_id"])
+    assert [(t.role, t.content) for t in turns][1:] == [("assistant", expected)]
+    [handoff] = store.handoffs(body["conversation_id"])
+    assert handoff.brief == BRIEF
+
+
+def test_an_anonymous_mixed_plan_never_escalates():
+    escalator, critic = SpyEscalator(), FakeCritic()
+    knowledge = fake_specialist("knowledge")
+
+    def escalating_knowledge(state):
+        return {**knowledge(state), "escalation_reason": "wants a person"}
+
+    result = graph(escalator=escalator, critic=critic, knowledge=escalating_knowledge).invoke(
+        {"message": "What is Pix, and what are the fees?", "user_id": None, "history": []}
+    )
+
+    assert escalator.states == []
+    assert "handoff" not in result
+    assert all(not r["escalation_reason"] for r in result["step_results"].values())
