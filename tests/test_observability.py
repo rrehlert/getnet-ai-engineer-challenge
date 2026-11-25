@@ -333,3 +333,29 @@ def test_chat_judges_receive_the_graph_plan():
     assert post(client).status_code == 200
 
     assert "How to set up Wi-Fi on a POS Smart?" in model.seen[0][-1].content
+
+
+def test_request_tools_never_list_workflow_nodes(caplog):
+    # The Synthesizer, the Critic and the Replan are nodes of the Router Agent's workflow, not tools.
+    def two_steps(state):
+        return {"plan": [{"id": 1, "agent": "support", "sub_question": "a?", "depends_on": []},
+                         {"id": 2, "agent": "knowledge", "sub_question": "b?", "depends_on": []}],
+                "steps": ["router"]}
+
+    def critic(state):
+        return {"uncovered": [2], "steps": ["critic"]}
+
+    def replanner(state):
+        return {"plan": [{"id": 1, "agent": "knowledge", "sub_question": "c?", "depends_on": []}],
+                "steps": ["router", "replan"]}
+
+    def knowledge_tool(state):
+        return {"answer": "k", "sources": [], "steps": ["knowledge", "search_corpus"]}
+
+    graph = build_graph(two_steps, knowledge_tool, support, critic=critic, replanner=replanner)
+    caplog.set_level(logging.INFO)
+    post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False)), message="hi")
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["replanned"] is True
+    assert set(line["tools"]) == {"search_corpus"}

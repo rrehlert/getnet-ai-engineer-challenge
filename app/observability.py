@@ -13,14 +13,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import get_args
 
-from app.graph import LOGIN_STEP, Agent, Intent, agent_for, is_multi_step, plan_type
+from app.graph import CRITIC_STEP, LOGIN_STEP, REPLAN_STEP, SYNTHESIZER_STEP, Agent, Intent, agent_for, is_multi_step, plan_type
 from app.redact import redact, redact_value
 from app.settings import MessageMode, Settings
 
 log = logging.getLogger("app.events")
 
 AGENTS = set(get_args(Agent))
-NOT_TOOLS = AGENTS | {LOGIN_STEP}
+# Agents and workflow nodes are not tools.
+NOT_TOOLS = AGENTS | {LOGIN_STEP, SYNTHESIZER_STEP, CRITIC_STEP, REPLAN_STEP}
 MESSAGE_LIMIT = 500
 ANONYMOUS = "anonymous"  # `user_ref` of a visitor without a token
 
