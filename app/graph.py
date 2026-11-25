@@ -40,6 +40,33 @@ def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False) 
     return intent
 
 
+MAX_STEPS = 3  # a Plan's Steps at most (ADR 0007)
+# Intents that are always a Plan's only Step.
+ALONE_INTENTS: tuple[Intent, ...] = ("unsupported", "human")
+PlanType = Literal["single", "parallel", "dependent"]
+
+
+class PlanStep(TypedDict):
+    """One Step of the Router Agent's Plan, as it sits in the state, the API and the eval records."""
+
+    id: int  # 1-based, in Plan order
+    agent: Intent
+    sub_question: str  # in the Merchant's language; derived from the Message (logged like it)
+    depends_on: list[int]  # at most one id: a Knowledge Step on a Customer Support Step
+
+
+def plan_type(plan: list[PlanStep]) -> PlanType:
+    """`single` (one Step), `dependent` (some Step depends on another), else `parallel`."""
+    if len(plan) <= 1:
+        return "single"
+    return "dependent" if any(s["depends_on"] for s in plan) else "parallel"
+
+
+def plan_intents(plan: list[PlanStep]) -> list[Intent]:
+    """The Plan's agents in Plan order, each once."""
+    return list(dict.fromkeys(s["agent"] for s in plan))
+
+
 class Source(TypedDict):
     url: str
     title: str
@@ -92,6 +119,9 @@ class GraphState(TypedDict):
     # The last HISTORY_TURNS Turns of the Conversation before `message`, oldest first;
     # empty for a new Conversation or an anonymous visitor.
     history: NotRequired[list[HistoryTurn]]
+    # The Router Agent's Plan (repaired); `intent` is its first Step's agent (the primary Intent).
+    plan: NotRequired[list[PlanStep]]
+    plan_type: NotRequired[PlanType]
     intent: NotRequired[Intent]
     answer: NotRequired[str]
     sources: NotRequired[list[Source]]
