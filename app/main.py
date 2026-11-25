@@ -137,6 +137,8 @@ def build_default_graph(index):
     return build_graph(
         make_router(model), make_knowledge(model, tools), make_support(model), escalator=make_escalator(model),
         synthesizer=make_synthesizer(model),
+        # Dependent Knowledge Steps: Corpus only, no web search (ADR 0007).
+        knowledge_corpus=make_knowledge(model, tools, corpus_only=True),
     )
 
 
