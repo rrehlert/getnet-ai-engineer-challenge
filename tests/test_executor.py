@@ -198,6 +198,17 @@ def test_a_dependent_knowledge_step_runs_on_the_corpus_only_agent_never_the_web_
     assert result["step_results"][2]["agent"] == "knowledge"
 
 
+def test_without_a_corpus_only_agent_a_dependent_knowledge_step_fails_closed_never_reaching_the_web_one():
+    import pytest
+
+    knowledge = fake_specialist("knowledge")
+    graph = build_graph(SUPPORT_THEN_KNOWLEDGE, knowledge, fake_specialist("support"), synthesizer=FakeSynthesizer())
+
+    with pytest.raises(ValueError, match="Corpus-only"):
+        graph.invoke({"message": "Caixa 1 Wi-Fi?", "user_id": "cliente1988", "history": []})
+    assert knowledge.calls == []
+
+
 def test_the_dependent_step_never_starts_before_the_dependency_result_exists():
     order = []
     support, knowledge_corpus = fake_specialist("support"), fake_specialist("knowledge_corpus")

@@ -38,8 +38,11 @@ KNOWLEDGE_TOOL_CALL_LIMIT = 4
 KNOWLEDGE_RECURSION_LIMIT = 4 * (KNOWLEDGE_TOOL_CALL_LIMIT + 4)
 
 
+SEARCH_CORPUS = "search_corpus"
+
+
 def make_search_corpus(index: Index, threshold: float) -> BaseTool:
-    @tool(response_format="content_and_artifact")
+    @tool(SEARCH_CORPUS, response_format="content_and_artifact")
     def search_corpus(query: str) -> tuple[str, list[Source]]:
         """Search Getnet's public pages (products, fees, Pix, card machines, receivables
         anticipation, FAQs). The pages are in Portuguese: write the query in Portuguese."""
@@ -157,10 +160,12 @@ def build_prompt(today: date, anonymous: bool = False, corpus_only: bool = False
 def make_knowledge(
     model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today, corpus_only: bool = False
 ) -> Node:
-    """The Knowledge Agent node. `corpus_only` (a dependent Knowledge Step, ADR 0007) drops the
-    `web_search` tool and its prompt line, so findings from account data never reach the web."""
+    """The Knowledge Agent node. `corpus_only` (a dependent Knowledge Step, ADR 0007) keeps only
+    `search_corpus` (an allowlist: any other tool is dropped) and drops the web prompt line, so
+    findings from account data never reach the web. `escalate_to_human` comes from the
+    escalation middleware, as for the regular agent."""
     if corpus_only:
-        tools = [t for t in tools if t.name != WEB_SEARCH]
+        tools = [t for t in tools if t.name == SEARCH_CORPUS]
 
     def agent(anonymous: bool):
         @dynamic_prompt

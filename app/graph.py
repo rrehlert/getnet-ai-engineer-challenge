@@ -356,6 +356,9 @@ def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
         node = login_reply
     elif step["agent"] == "knowledge" and step["depends_on"]:
         # Corpus only (ADR 0007): a Step that may carry account data never reaches the web.
+        # Fail closed: without a Corpus-only agent, never fall back to the web-capable one.
+        if KNOWLEDGE_CORPUS not in specialists:
+            raise ValueError("a dependent Knowledge Step needs the Corpus-only Knowledge Agent (knowledge_corpus)")
         node = specialists[KNOWLEDGE_CORPUS]
     elif step["agent"] in specialists:
         node = specialists[step["agent"]]
@@ -560,11 +563,12 @@ def build_graph(
     """Compile the graph. Inject fakes for any node in tests; `escalator`, `synthesizer`,
     `critic` (always covered) and `replanner` (no new Steps) default to model-free fallbacks.
     `knowledge_corpus` (the Knowledge Agent built without web search, ADR 0007) runs
-    dependent Knowledge Steps; production must pass it. It defaults to `knowledge` only so
-    test fakes need not."""
+    dependent Knowledge Steps; without it such a Step fails closed (raises), never falling
+    back to the web-capable `knowledge`."""
     knowledge, support = _never_empty(knowledge), _never_empty(support)
-    knowledge_corpus = _never_empty(knowledge_corpus) if knowledge_corpus is not None else knowledge
-    specialists = {"knowledge": knowledge, "support": support, KNOWLEDGE_CORPUS: knowledge_corpus}
+    specialists = {"knowledge": knowledge, "support": support}
+    if knowledge_corpus is not None:
+        specialists[KNOWLEDGE_CORPUS] = _never_empty(knowledge_corpus)
     builder = StateGraph(GraphState)
     builder.add_node("router", _planned(route_fn))
     builder.add_node("knowledge", knowledge)

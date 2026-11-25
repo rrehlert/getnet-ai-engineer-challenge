@@ -55,7 +55,7 @@ def support(state):
 
 
 def client_for(route_fn):
-    graph = build_graph(route_fn, knowledge, support)
+    graph = build_graph(route_fn, knowledge, support, knowledge_corpus=knowledge)
     return TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False))
 
 

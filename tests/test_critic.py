@@ -43,8 +43,9 @@ class FakeReplanner:
 
 
 def run(route, critic, replanner=None, synthesizer=None, knowledge=None, support=None):
+    knowledge = knowledge or fake_specialist("knowledge")
     graph = build_graph(
-        route, knowledge or fake_specialist("knowledge"), support or fake_specialist("support"),
+        route, knowledge, support or fake_specialist("support"), knowledge_corpus=knowledge,
         synthesizer=synthesizer or FakeSynthesizer(), critic=critic, replanner=replanner or FakeReplanner(),
     )
     return graph.invoke({"message": "Why is Caixa 1 offline, and how do I set up Wi-Fi?", "user_id": "cliente1988"})

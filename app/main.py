@@ -133,15 +133,13 @@ def build_default_graph(index):
 
     settings = get_settings()
     model = make_chat_model(settings)
-    tools = [
-        make_search_corpus(index, settings.relevance_threshold),
-        default_web_search(settings.tavily_api_key),
-    ]
+    search_corpus = make_search_corpus(index, settings.relevance_threshold)
+    tools = [search_corpus, default_web_search(settings.tavily_api_key)]
     return build_graph(
         make_router(model), make_knowledge(model, tools), make_support(model), escalator=make_escalator(model),
         synthesizer=make_synthesizer(model),
         # Dependent Knowledge Steps: Corpus only, no web search (ADR 0007).
-        knowledge_corpus=make_knowledge(model, tools, corpus_only=True),
+        knowledge_corpus=make_knowledge(model, [search_corpus], corpus_only=True),
         critic=make_critic(model), replanner=make_replanner(model),
     )
 

@@ -45,7 +45,7 @@ def coverage(intents_needed, fully_answered, missing="", score=1.0, reason="r"):
 
 
 def app_for(route_fn, **kw):
-    return create_app(graph=build_graph(route_fn, knowledge, support), **{"auth": auth(), "judge_enabled": False, **kw})
+    return create_app(graph=build_graph(route_fn, knowledge, support, knowledge_corpus=knowledge), **{"auth": auth(), "judge_enabled": False, **kw})
 
 
 def test_request_log_line_has_spec_fields(caplog):
