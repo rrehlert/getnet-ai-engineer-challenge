@@ -16,6 +16,7 @@ from scripts.eval import (
     mixed_stats,
     report,
     run_eval,
+    success_checks,
     summarize,
     threshold_decision,
 )
@@ -406,7 +407,7 @@ def test_summary_shows_intents_overall_threshold_and_tokens(tmp_path):
 def results_of(records, **metadata):
     meta = {"reply_model": "openai:reply", "judge_model": "openai:judge", "dataset_sha256": "abc"} | metadata
     aggregates = aggregate(records)
-    return {"metadata": meta, **aggregates, "tokens": {"total": aggregates["overall"]["tokens"]}}
+    return {"metadata": meta, **aggregates, "tokens": {"total": aggregates["overall"]["tokens"]}, "runs": records}
 
 
 def test_compare_reports_improvements_and_regressions():
@@ -649,3 +650,64 @@ def test_breakdown_by_plan_type():
     assert single["tokens_mean"] == 20
     assert single["latency_p50"] == 200 and single["latency_p90"] == 300
     assert by_type["dependent"]["coverage_mean"] is None and by_type["dependent"]["fact_pass_rate"] == 1.0
+
+
+def checks_by_name(results, baseline):
+    return {c["name"]: c for c in success_checks(results, baseline)}
+
+
+NEEDED = ["support", "knowledge"]
+
+
+def orchestration_run(single_facts, single_routing=True, plan_ok=True, full=False):
+    """Two single-intent runs (facts as given) and one labelled Mixed run."""
+    return [
+        record("01", facts_ok=single_facts[0], routing_ok=single_routing),
+        record("02", facts_ok=single_facts[1]),
+        record("14", "support", intents_needed=NEEDED, plan_ok=plan_ok, coverage=(NEEDED, full)),
+    ]
+
+
+def test_success_thresholds_pass():
+    results = results_of(orchestration_run([True, False], full=True))
+    baseline = results_of(orchestration_run([True, True]))  # baseline facts 100%, run 50%: -50pp
+
+    checks = checks_by_name(results, results)
+
+    assert checks["mixed incomplete"]["value"] == 0 and checks["mixed incomplete"]["passed"] is True
+    assert checks["single-Step facts"]["passed"] is True  # equal to itself
+    assert checks["single-Step routing"]["passed"] is True
+    assert checks["plan accuracy"]["value"] == 1.0 and checks["plan accuracy"]["passed"] is True
+    assert checks_by_name(results, baseline)["single-Step facts"]["passed"] is False
+
+
+def test_success_thresholds_fail():
+    results = results_of(orchestration_run([True, True], single_routing=False, plan_ok=False, full=False))
+
+    checks = checks_by_name(results, None)
+
+    assert checks["mixed incomplete"]["value"] == 1.0 and checks["mixed incomplete"]["passed"] is False
+    assert checks["single-Step routing"]["value"] == 0.5 and checks["single-Step routing"]["passed"] is False
+    assert checks["plan accuracy"]["passed"] is False
+    assert checks["single-Step facts"]["passed"] is None  # no baseline to compare with
+
+
+def test_single_step_facts_threshold_is_five_points_below_baseline():
+    def run(facts):
+        return results_of([record(f"{i:02d}", facts_ok=f) for i, f in enumerate(facts)])
+
+    twenty = [True] * 20
+    nineteen = [True] * 19 + [False]  # 95%: exactly -5pp
+    eighteen = [True] * 18 + [False] * 2
+
+    assert checks_by_name(run(nineteen), run(twenty))["single-Step facts"]["passed"] is True
+    assert checks_by_name(run(eighteen), run(twenty))["single-Step facts"]["passed"] is False
+
+
+def test_single_step_facts_compare_only_scenarios_on_both_sides():
+    results = results_of([record("01", facts_ok=True)])
+    baseline = results_of([record("01", facts_ok=True), record("99", facts_ok=False)])  # 99 dropped since
+
+    check = checks_by_name(results, baseline)["single-Step facts"]
+
+    assert check["baseline"] == 1.0 and check["passed"] is True

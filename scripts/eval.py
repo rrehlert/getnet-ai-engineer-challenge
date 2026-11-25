@@ -192,6 +192,58 @@ def by_plan_type(records: list[Record]) -> dict:
     return stats
 
 
+# Success thresholds for multi-intent orchestration, fixed before the re-run (spec): don't tune.
+MIXED_INCOMPLETE_MAX = 0.40
+SINGLE_STEP_FACTS_MAX_DROP = 0.05
+SINGLE_STEP_ROUTING_MIN = 1.0
+PLAN_ACCURACY_MIN = 0.90
+
+
+def _single_step_runs(records: list[Record]) -> list[Record]:
+    """Runs of single-intent scenarios (no labelled `intents_needed`)."""
+    return [r for r in records if not r["intents_needed"]]
+
+
+def _fact_rate(records: list[Record]) -> float | None:
+    facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
+    return _rate(sum(facts), len(facts)) if facts else None
+
+
+def _check(name: str, value: float | None, target: str, passed: bool | None, **extra) -> dict:
+    return {"name": name, "value": value, "target": target, "passed": passed, **extra}
+
+
+def success_checks(results: dict, baseline: dict | None) -> list[dict]:
+    """The pre-agreed success thresholds, each with its value and pass/fail (None: can't tell).
+
+    Single-Step facts compare only scenarios present in both the run and the baseline.
+    """
+    mixed = results["mixed"]
+    incomplete = mixed["incomplete_rate"] if mixed["mixed"] else None
+    single = _single_step_runs(results["runs"])
+    routing = _rate(sum(r["routing_ok"] for r in single), len(single)) if single else None
+    facts = base_facts = None
+    if baseline is not None:
+        base_single = _single_step_runs(baseline.get("runs", []))
+        shared = {r["scenario"] for r in single} & {r["scenario"] for r in base_single}
+        facts = _fact_rate([r for r in single if r["scenario"] in shared])
+        base_facts = _fact_rate([r for r in base_single if r["scenario"] in shared])
+    facts_passed = None
+    if facts is not None and base_facts is not None:
+        facts_passed = facts - base_facts >= -SINGLE_STEP_FACTS_MAX_DROP - 1e-9  # exactly -5pp passes
+    accuracy = results["plan_accuracy"]
+    return [
+        _check("mixed incomplete", incomplete, f"≤{MIXED_INCOMPLETE_MAX:.0%}",
+               None if incomplete is None else incomplete <= MIXED_INCOMPLETE_MAX),
+        _check("single-Step facts", facts, f"≥ baseline -{SINGLE_STEP_FACTS_MAX_DROP * 100:.0f}pp", facts_passed,
+               baseline=base_facts),
+        _check("single-Step routing", routing, f"≥{SINGLE_STEP_ROUTING_MIN:.0%}",
+               None if routing is None else routing >= SINGLE_STEP_ROUTING_MIN),
+        _check("plan accuracy", accuracy["rate"] if accuracy["runs"] else None, f"≥{PLAN_ACCURACY_MIN:.0%}",
+               accuracy["rate"] >= PLAN_ACCURACY_MIN if accuracy["runs"] else None),
+    ]
+
+
 def _scenario_summary(records: list[Record]) -> dict:
     first = records[0]
     coverage = _coverage(records)
