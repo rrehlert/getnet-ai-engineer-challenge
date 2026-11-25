@@ -4,7 +4,9 @@ The Router Agent returns a Plan of Steps (ADR 0007). A one-Step Plan runs that
 Step's specialist on the whole Message (today's path). With 2 or more Steps, the
 Executor sends each Step to the step node (its specialist on the history plus the
 Step's sub-question), each result lands in its `step_results` slot, and the
-Synthesizer writes one reply from them.
+Synthesizer writes one reply from them. The Critic lists the Steps that reply leaves
+uncovered; on a gap the Router Agent replans once (new Steps only), the new Steps run,
+and the Synthesizer writes the final reply, stating what is still missing.
 
 An anonymous visitor (`user_id` None, ADR 0005) never reaches the Customer
 Support Agent or the Escalator Agent: `support` and `human` go to the
