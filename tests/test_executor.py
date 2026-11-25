@@ -81,3 +81,38 @@ def test_two_steps_both_run_each_in_its_slot_and_the_synthesizer_gets_both():
     )
     assert result["steps"][0] == "router" and result["steps"][-1] == "synthesizer"
     assert result["tokens"] == 1 + 7 + 7 + 3
+
+
+def test_sources_are_deduplicated_across_steps_and_evidence_from_both_is_kept():
+    shared = {"url": "https://getnet.example/wifi", "title": "Wi-Fi"}
+    support = fake_specialist("support", sources=[shared, {"url": "https://support.example", "title": "s"}])
+    knowledge = fake_specialist("knowledge", sources=[shared])
+
+    result = run(plan_route(("support", "offline?"), ("knowledge", "wifi?")), knowledge, support)
+
+    assert result["sources"] == [shared, {"url": "https://support.example", "title": "s"}]
+    assert result["evidence"] == [
+        {"tool": "support_tool", "content": "support evidence for offline?"},
+        {"tool": "knowledge_tool", "content": "knowledge evidence for wifi?"},
+    ]
+
+
+def test_the_same_agent_twice_runs_twice():
+    knowledge = fake_specialist("knowledge")
+
+    result = run(plan_route(("knowledge", "Get Clássica?"), ("knowledge", "Get Smart?")), knowledge)
+
+    assert sorted(c["message"] for c in knowledge.calls) == ["Get Clássica?", "Get Smart?"]
+    assert {i: r["answer"] for i, r in result["step_results"].items()} == {
+        1: "knowledge: Get Clássica?", 2: "knowledge: Get Smart?",
+    }
+
+
+def test_a_one_step_plan_never_calls_the_synthesizer():
+    synth = FakeSynthesizer()
+
+    result = run(plan_route(("knowledge", "wifi?")), synthesizer=synth)
+
+    assert synth.seen == []
+    assert result["steps"] == ["router", "knowledge", "knowledge_tool"]
+    assert not result.get("step_results")

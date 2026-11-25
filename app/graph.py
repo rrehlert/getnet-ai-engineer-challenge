@@ -334,10 +334,17 @@ def _step_node(specialists: dict[str, Node]) -> Callable[[StepTask], dict]:
 
 
 def _synthesized(synthesizer: Node) -> Node:
-    """The Synthesizer node."""
+    """The Synthesizer node: the reply from `synthesizer`; `sources` (deduplicated) and
+    `evidence` (concatenated) from every Step, in Step order."""
 
     def node(state: GraphState) -> dict:
-        return synthesizer(state)
+        results = [r for _, r in ordered_results(state)]
+        update = synthesizer(state)
+        return {
+            **update,
+            "sources": dedup_sources(s for r in results for s in r["sources"]),
+            "evidence": [e for r in results for e in r["evidence"]],
+        }
 
     return node
 
