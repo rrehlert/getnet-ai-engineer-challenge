@@ -186,3 +186,77 @@ def test_a_dependent_step_gets_the_dependency_answer_as_findings_but_not_its_evi
     assert "Findings from earlier Steps" in seen["message"]
     assert "support: Which model is Caixa 1?" in seen["message"]  # the Support Step's answer
     assert "support evidence" not in seen["message"]
+
+
+def test_a_dependent_knowledge_step_runs_on_the_corpus_only_agent_never_the_web_one():
+    knowledge, knowledge_corpus = fake_specialist("knowledge"), fake_specialist("knowledge_corpus")
+
+    result = run_dependent(SUPPORT_THEN_KNOWLEDGE, knowledge=knowledge, knowledge_corpus=knowledge_corpus)
+
+    assert knowledge.calls == []
+    assert len(knowledge_corpus.calls) == 1
+    assert result["step_results"][2]["agent"] == "knowledge"
+
+
+def test_the_dependent_step_never_starts_before_the_dependency_result_exists():
+    order = []
+    support, knowledge_corpus = fake_specialist("support"), fake_specialist("knowledge_corpus")
+
+    def logged(name, specialist):
+        def node(state):
+            order.append(name)
+            return specialist(state)
+        return node
+
+    synth = FakeSynthesizer()
+    run_dependent(SUPPORT_THEN_KNOWLEDGE, support=logged("support", support),
+                  knowledge_corpus=logged("knowledge_corpus", knowledge_corpus), synthesizer=synth)
+
+    assert order == ["support", "knowledge_corpus"]
+    assert set(synth.seen[0]["step_results"]) == {1, 2}
+
+
+def escalating_support(state):
+    return {"answer": "", "escalation_reason": "needs a person", "steps": ["support"], "tokens": 2}
+
+
+def empty_support(state):
+    return {"answer": " ", "steps": ["support"], "tokens": 2}
+
+
+def test_an_escalated_or_empty_dependency_leaves_the_dependent_step_without_findings():
+    for support in (escalating_support, empty_support):
+        knowledge_corpus = fake_specialist("knowledge_corpus")
+
+        run_dependent(SUPPORT_THEN_KNOWLEDGE, support=support, knowledge_corpus=knowledge_corpus)
+
+        assert [c["message"] for c in knowledge_corpus.calls] == ["How do I set up Wi-Fi on that model?"]
+
+
+def test_an_anonymous_visitor_dependency_login_reply_is_no_finding():
+    knowledge_corpus = fake_specialist("knowledge_corpus")
+
+    run_dependent(SUPPORT_THEN_KNOWLEDGE, knowledge_corpus=knowledge_corpus, user_id=None)
+
+    assert [c["message"] for c in knowledge_corpus.calls] == ["How do I set up Wi-Fi on that model?"]
+
+
+def test_a_mixed_plan_runs_the_independent_step_on_the_web_agent_and_the_dependent_one_after_its_dependency():
+    knowledge, support, knowledge_corpus = (
+        fake_specialist("knowledge"), fake_specialist("support"), fake_specialist("knowledge_corpus"))
+    synth = FakeSynthesizer()
+    route = dependent_route(
+        ("support", "Which model is Caixa 1?", []),
+        ("knowledge", "Dollar rate today?", []),
+        ("knowledge", "Wi-Fi on that model?", [1]),
+    )
+
+    result = run_dependent(route, knowledge, support, knowledge_corpus, synth)
+
+    assert [c["message"] for c in knowledge.calls] == ["Dollar rate today?"]
+    [seen] = knowledge_corpus.calls
+    assert seen["message"].startswith("Wi-Fi on that model?") and "support: Which model is Caixa 1?" in seen["message"]
+    assert len(synth.seen) == 1 and set(synth.seen[0]["step_results"]) == {1, 2, 3}
+    assert result["plan_type"] == "dependent"
+    assert result["answer"] == "the one reply"
+    assert result["tokens"] == 1 + 7 * 3 + 3
