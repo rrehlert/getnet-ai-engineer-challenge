@@ -1,5 +1,9 @@
 """The LangGraph orchestration: Router Agent, then a specialist or END.
 
+The Router Agent returns a Plan of Steps (ADR 0007); the graph runs its first
+Step's specialist. Until the Executor (ticket 02), a Plan with 2 or more Steps
+runs only its first Step (logged).
+
 An anonymous visitor (`user_id` None, ADR 0005) never reaches the Customer
 Support Agent or the Escalator Agent: `support` and `human` go to the
 deterministic `login` node instead.
@@ -15,11 +19,14 @@ typically `{answer, sources, evidence, steps, tokens}`. `steps` and `tokens` are
 accumulated across nodes, so each node returns only its own.
 """
 
+import logging
 import operator
 from collections.abc import Callable, Iterable
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
+
+log = logging.getLogger(__name__)
 
 Intent = Literal["knowledge", "support", "unsupported", "human"]
 Agent = Literal["router", "knowledge", "support", "escalator"]
@@ -197,11 +204,33 @@ def fallback_escalator(state: GraphState) -> dict:
     return {"answer": TRANSFER_FALLBACK, "handoff": fallback_brief(state), "steps": [ESCALATOR_STEP]}
 
 
+def _planned(route_fn: Node) -> Node:
+    """The Router node, with its update always carrying `plan`, `plan_type` and `intent`
+    (the first Step's agent). A Router that sets only an `intent` (test fakes) gets a
+    one-Step Plan of the whole Message."""
+
+    def node(state: GraphState) -> dict:
+        update = route_fn(state)
+        plan = update.get("plan")
+        if not plan:
+            intent = update.get("intent")
+            if intent is None:
+                raise ValueError("the Router set no Plan or Intent")
+            plan = [{"id": 1, "agent": intent, "sub_question": state["message"], "depends_on": []}]
+        if len(plan) > 1:
+            # Multi-step execution is ticket 02 (Executor).
+            log.warning("Plan has %d Steps; running only the first Step for now", len(plan))
+        return {**update, "plan": plan, "plan_type": plan_type(plan), "intent": plan[0]["agent"]}
+
+    return node
+
+
 def _next(state: GraphState) -> str:
-    """After the Router: the Intent's node, except `support` / `human` without a Merchant → `login`."""
-    intent = state.get("intent")
-    if intent is None:
-        raise ValueError("the Router set no Intent")
+    """After the Router: the first Step's node, except `support` / `human` without a Merchant → `login`."""
+    plan = state.get("plan")
+    if not plan:
+        raise ValueError("the Router set no Plan")
+    intent = plan[0]["agent"]
     if intent in LOGIN_INTENTS and state["user_id"] is None:
         return LOGIN_STEP
     if intent == "human":
@@ -237,7 +266,7 @@ def _never_empty(specialist: Node) -> Node:
 def build_graph(route_fn: Node, knowledge: Node, support: Node, escalator: Node = fallback_escalator):
     """Compile the graph. Inject fakes for any node in tests; `escalator` defaults to the model-free fallback."""
     builder = StateGraph(GraphState)
-    builder.add_node("router", route_fn)
+    builder.add_node("router", _planned(route_fn))
     builder.add_node("knowledge", _never_empty(knowledge))
     builder.add_node("support", _never_empty(support))
     builder.add_node(LOGIN_STEP, login_reply)

@@ -95,3 +95,49 @@ def test_anonymous_knowledge_still_goes_to_knowledge_agent():
     result = run(fake_route("knowledge"), user_id=None)
 
     assert result["steps"] == ["router", "knowledge", "knowledge_tool"]
+
+
+# --- Plans (ticket 01): the graph reads the Router Agent's Plan ---
+
+
+def model_route(*steps, reply="", tokens=0):
+    """The real Router Agent on a fake model that returns these Steps."""
+    from app.router import Plan, make_router
+    from tests.test_router import FakeStructuredModel
+
+    return make_router(FakeStructuredModel(Plan(steps=list(steps), reply=reply), tokens=tokens))
+
+
+def test_a_one_step_plan_runs_exactly_as_one_intent_did():
+    from app.router import Step
+
+    result = run(model_route(Step(id=1, agent="support", sub_question="my sales?"), tokens=5), user_id="cliente2024")
+
+    assert result["steps"] == ["router", "support", "support_tool"]
+    assert result["tokens"] == 12
+    assert result["answer"] == "support answer to hi for cliente2024"
+    assert result["intent"] == "support"
+    assert result["plan"] == [{"id": 1, "agent": "support", "sub_question": "my sales?", "depends_on": []}]
+    assert result["plan_type"] == "single"
+
+
+def test_a_multi_step_plan_runs_only_its_first_step_for_now(caplog):
+    from app.router import Step
+
+    result = run(model_route(
+        Step(id=1, agent="support", sub_question="why declined?"),
+        Step(id=2, agent="knowledge", sub_question="how to fix?", depends_on=[1]),
+    ))
+
+    assert result["steps"] == ["router", "support", "support_tool"]
+    assert result["intent"] == "support"
+    assert [s["agent"] for s in result["plan"]] == ["support", "knowledge"]
+    assert result["plan_type"] == "dependent"
+    assert "first Step" in caplog.text
+
+
+def test_a_router_that_sets_only_an_intent_gets_a_one_step_plan_of_the_whole_message():
+    result = run(fake_route("knowledge"), message="What is Get Smart?")
+
+    assert result["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "What is Get Smart?", "depends_on": []}]
+    assert result["plan_type"] == "single"
