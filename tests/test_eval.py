@@ -711,3 +711,53 @@ def test_single_step_facts_compare_only_scenarios_on_both_sides():
     check = checks_by_name(results, baseline)["single-Step facts"]
 
     assert check["baseline"] == 1.0 and check["passed"] is True
+
+
+def test_summary_shows_plan_accuracy_and_plan_types():
+    results = results_of([
+        record("01", tokens=10, latency_ms=100, facts_ok=True),
+        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900),
+        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100),
+    ])
+    results["per_scenario"]["14"]["message"] = "Caixa 1 is offline: how do I set up Wi-Fi on that model?"
+
+    summary = format_summary(results)
+
+    assert "plan accuracy 1/2 = 50%" in summary
+    assert "14 1/2 = 50%" in summary and "Caixa 1 is offline" in summary
+    [dependent] = [line for line in summary.splitlines() if line.startswith("dependent")]
+    assert "runs   2" in dependent and "tokens 100" in dependent
+    assert "p50 900ms" in dependent and "p90 1100ms" in dependent
+    assert any(line.startswith("single") for line in summary.splitlines())
+
+
+def test_comparison_shows_plan_type_deltas_and_old_baselines_are_single():
+    old = record("01", tokens=100, latency_ms=1000, facts_ok=False)
+    del old["plan_type"], old["plan_ok"], old["replanned"]  # a baseline from before Plans
+    baseline = results_of([old])
+    del baseline["by_plan_type"]
+    current = results_of([
+        record("01", tokens=120, latency_ms=800, facts_ok=True),
+        record("14", "support", intents_needed=NEEDED, plan_type="parallel"),
+    ])
+
+    text = format_comparison(current, baseline)
+
+    [single] = [line for line in text.splitlines() if line.startswith("single")]
+    assert "facts +100pp" in single and "tokens +20" in single and "p50 -200ms" in single
+    assert any(line.startswith("parallel") and "only in run" in line for line in text.splitlines())
+
+
+def test_report_prints_success_thresholds_with_pass_fail(tmp_path):
+    path, _ = run_eval_with(tmp_path, graph=PlanGraph())
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    text = report(path, baseline_path=baseline)
+
+    lines = text.splitlines()
+    assert "success thresholds" in text
+    assert any("mixed incomplete" in line and "≤40%" in line and "FAIL" in line for line in lines)  # 1/1 incomplete
+    assert any("single-Step facts" in line and "PASS" in line for line in lines)
+    assert any("single-Step routing" in line and "PASS" in line for line in lines)
+    assert any("plan accuracy" in line and "≥90%" in line and "PASS" in line for line in lines)
