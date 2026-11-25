@@ -555,3 +555,51 @@ def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, m
     assert anonymous["agent"] == "router" and anonymous["routing_ok"] is True
     assert seen[0]["handoff"] is not None
     assert seen[1]["handoff"] is None
+
+
+# --- Orchestration: Plans in records, plan accuracy, plan-type breakdown, thresholds ---
+
+DEPENDENT_PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Why is Caixa 1 offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "Wi-Fi setup on that model", "depends_on": [1]},
+]
+
+
+class PlanGraph:
+    """A graph result as the orchestrating graph returns it (Plan, plan type, Replan flag)."""
+
+    def invoke(self, state):
+        if "Get Smart" in state["message"]:  # an older-shape result: no Plan at all
+            return {"intent": "knowledge", "answer": "Get Smart has a touchscreen.", "tokens": 5}
+        return {"intent": "support", "answer": "Offline; Wi-Fi steps.", "tokens": 50,
+                "plan": DEPENDENT_PLAN, "plan_type": "dependent", "replanned": True}
+
+
+def test_runner_records_plan_plan_type_and_replanned(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=PlanGraph(), runs=1)
+
+    single, mixed = results["runs"]
+    assert mixed["plan"] == DEPENDENT_PLAN
+    assert mixed["plan_type"] == "dependent" and mixed["replanned"] is True
+    assert mixed["routing_ok"] is True and mixed["plan_ok"] is True
+    assert single["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "", "depends_on": []}]
+    assert single["plan_type"] == "single" and single["replanned"] is False
+    assert single["plan_ok"] is None
+
+
+def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
+    import scripts.eval as eval_module
+
+    seen = []
+    real = eval_module.run_judges
+
+    def spy(model, **kwargs):
+        seen.append(kwargs)
+        return real(model, **kwargs)
+
+    monkeypatch.setattr(eval_module, "run_judges", spy)
+
+    run_eval_with(tmp_path, graph=PlanGraph(), runs=1)
+
+    assert seen[1]["plan"] == DEPENDENT_PLAN
+    assert [s["agent"] for s in seen[0]["plan"]] == ["knowledge"]

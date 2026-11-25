@@ -35,7 +35,7 @@ from scripts.retrieval import (
     load_retrieval,
     recall_at_k,
 )
-from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios
+from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios, plan_of, plan_type_of
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
@@ -50,7 +50,8 @@ BUILD_ROUTER = "build multi-intent Router"
 NOT_JUSTIFIED = "not justified"
 
 # A run record (JSON-ready dict): scenario (id), index, run, message, expected_intent,
-# intents_needed (dataset label), intent, agent, answer, routing_ok, facts_ok, missing_facts,
+# intents_needed (dataset label), intent, agent, answer, plan (Steps), plan_type (single|parallel|dependent,
+# None for a failed run), replanned, routing_ok, facts_ok, missing_facts, plan_ok (None: not labelled),
 # verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed).
 Record = dict
 
@@ -201,6 +202,9 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
         "intent": None,
         "agent": None,
         "answer": None,
+        "plan": None,
+        "plan_type": None,  # None: the run failed before a Plan
+        "replanned": False,
         "verdicts": {},
         "tokens": 0,
         "error": None,
@@ -219,10 +223,16 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
             result["intent"], anonymous=scenario.user_id is None, escalated=result.get("handoff") is not None
         )
     check = check_reply(result, scenario)
-    record.update(routing_ok=check.routing_ok, facts_ok=check.facts_ok, missing_facts=check.missing_facts)
+    record.update(
+        routing_ok=check.routing_ok, facts_ok=check.facts_ok, missing_facts=check.missing_facts, plan_ok=check.plan_ok
+    )
     if record["error"] is None:
         intent, answer = result["intent"], result.get("answer", "")
         record.update(intent=intent, agent=result["agent"], answer=answer, tokens=result.get("tokens", 0))
+        # A result without a Plan (single-intent graph) is one Step of its Intent.
+        record.update(
+            plan=plan_of(result), plan_type=plan_type_of(result), replanned=bool(result.get("replanned", False))
+        )
         verdicts = run_judges(
             judge_model,
             privacy=privacy,
@@ -234,6 +244,7 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
             evidence=result.get("evidence", []),
             user_id=scenario.user_id,
             handoff=result.get("handoff"),
+            plan=record["plan"],
         )
         record["verdicts"] = {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
     return record

@@ -200,6 +200,7 @@ def run_judges(
     user_id: str | None = "",
     handoff: dict | None = None,
     history: Sequence[dict] = (),
+    plan: Sequence[dict] | None = None,
 ) -> dict[str, Verdict]:
     """Run every Judge Type, log one line each, and return the verdicts by Judge Type.
 
