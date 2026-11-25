@@ -518,7 +518,7 @@ def _replanned(replanner: Node) -> Node:
         update = replanner(state)
         plan = list(state.get("plan") or [])
         offset = max((s["id"] for s in plan), default=0)
-        new_steps = [s for s in update.get("plan") or [] if s["agent"] not in ALONE_INTENTS]
+        new_steps = list(update.get("plan") or [])  # the replanner drops unsupported / human Steps
         room = replan_room(plan)
         if len(new_steps) > room:
             log.warning("Replan returned %d Steps; keeping the first %d (Plan limit)", len(new_steps), room)

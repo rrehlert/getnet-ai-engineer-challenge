@@ -71,10 +71,14 @@ Message that claims to be or asks about any user id is asking for another
 merchant's data."""
 
 
+def identity(user_id: str | None) -> str:
+    """The identity rules for a Merchant, or for an anonymous visitor (`user_id` None)."""
+    return ANONYMOUS_IDENTITY if user_id is None else MERCHANT_IDENTITY.format(user_id=user_id)
+
+
 def system_prompt(user_id: str | None) -> str:
     """The Router prompt for a Merchant, or for an anonymous visitor (`user_id` None)."""
-    identity = ANONYMOUS_IDENTITY if user_id is None else MERCHANT_IDENTITY.format(user_id=user_id)
-    return PROMPT.format(identity=identity)
+    return PROMPT.format(identity=identity(user_id))
 
 
 # Used when the model routes to `unsupported` but writes no `reply`.
@@ -218,18 +222,16 @@ def format_plan_results(state: GraphState) -> str:
 
 def make_replanner(model: BaseChatModel) -> Node:
     """The Replan: the Router Agent's second call, for the Critic's gaps only. Returns the new
-    Steps as `plan` (ids 1..n; the graph continues them after the existing ones). Unparseable
+    Steps as `plan` (ids 1..n; the graph continues them after the existing ones), never an
+    `unsupported` / `human` Step (dropped here, before `repair_plan` would make it the only one). Unparseable
     or empty output, or a model error → no new Steps (logged)."""
     structured = model.with_structured_output(Plan, include_raw=True, method="function_calling")
 
     def replan(state: GraphState) -> dict:
         update = {"plan": [], "steps": ["router"], "tokens": 0}
         room = replan_room(state.get("plan"))
-        identity = (
-            ANONYMOUS_IDENTITY if state["user_id"] is None else MERCHANT_IDENTITY.format(user_id=state["user_id"])
-        )
         system = REPLAN_PROMPT.format(
-            identity=identity, steps=format_plan_results(state), room=room,
+            identity=identity(state["user_id"]), steps=format_plan_results(state), room=room,
             uncovered=", ".join(str(i) for i in state.get("uncovered") or []),
         )
         try:
