@@ -1,8 +1,10 @@
 """The LangGraph orchestration: Router Agent, then a specialist or END.
 
-The Router Agent returns a Plan of Steps (ADR 0007); the graph runs its first
-Step's specialist. Until the Executor (ticket 02), a Plan with 2 or more Steps
-runs only its first Step (logged).
+The Router Agent returns a Plan of Steps (ADR 0007). A one-Step Plan runs that
+Step's specialist on the whole Message (today's path). With 2 or more Steps, the
+Executor sends each Step to the step node (its specialist on the history plus the
+Step's sub-question), each result lands in its `step_results` slot, and the
+Synthesizer writes one reply from them.
 
 An anonymous visitor (`user_id` None, ADR 0005) never reaches the Customer
 Support Agent or the Escalator Agent: `support` and `human` go to the
@@ -35,13 +37,13 @@ Agent = Literal["router", "knowledge", "support", "escalator"]
 LOGIN_INTENTS: tuple[Intent, ...] = ("support", "human")
 
 
-def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False) -> Agent:
+def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False, synthesized: bool = False) -> Agent:
     """The Agent that answers an Intent: the Escalator for an escalated Turn (any Intent);
-    the Router itself refuses `unsupported` and answers an anonymous visitor's `support`
-    or `human` Message with the login reply."""
+    the Router itself for a synthesized reply (a Plan with 2 or more Steps), refuses
+    `unsupported` and answers an anonymous visitor's `support` or `human` Message with the login reply."""
     if escalated:
         return "escalator"
-    if intent == "unsupported" or (anonymous and intent in LOGIN_INTENTS):
+    if synthesized or intent == "unsupported" or (anonymous and intent in LOGIN_INTENTS):
         return "router"
     if intent == "human":
         return "escalator"
