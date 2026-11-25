@@ -107,13 +107,47 @@ def test_exception_text_in_error_line_is_redacted():
     assert "[EMAIL]" in line["exc"] and "[CARD]" in line["exc"]
 
 
-def request_line(caplog, privacy, message="hi", user_id="cliente1988"):
+def request_line(caplog, privacy, message="hi", user_id="cliente1988", route_fn=None):
     caplog.clear()
     caplog.set_level(logging.INFO)
-    app = app_for(route_to("knowledge"), judge_enabled=False, log_privacy=privacy)
+    app = app_for(route_fn or route_to("knowledge"), judge_enabled=False, log_privacy=privacy)
     post(TestClient(app), message=message, user_id=user_id)
     [(_, line)] = lines(caplog, "request")
     return json.dumps(line, ensure_ascii=False), line
+
+
+SUB_QUESTION = "por que a venda do cpf 123.456.789-09 falhou"
+
+
+def two_step_plan(state):
+    return {
+        "plan": [
+            {"id": 1, "agent": "support", "sub_question": SUB_QUESTION, "depends_on": []},
+            {"id": 2, "agent": "knowledge", "sub_question": "como resolver", "depends_on": [1]},
+        ],
+        "steps": ["router"],
+    }
+
+
+def test_request_line_has_the_plan_and_its_type(caplog):
+    _, line = request_line(caplog, LogPrivacy(key=b"k", messages="none"), route_fn=two_step_plan)
+
+    assert line["plan_type"] == "dependent"
+    assert [(s["id"], s["agent"], s["depends_on"]) for s in line["plan"]] == [
+        (1, "support", []), (2, "knowledge", [1]),
+    ]
+
+
+def test_sub_questions_follow_log_messages_like_the_message(caplog):
+    raw_none, none = request_line(caplog, LogPrivacy(key=b"k", messages="none"), route_fn=two_step_plan)
+    raw_redacted, redacted = request_line(caplog, LogPrivacy(key=b"k"), route_fn=two_step_plan)
+    _, full = request_line(caplog, LogPrivacy(key=b"k", messages="full"), route_fn=two_step_plan)
+
+    assert "venda" not in raw_none and "como resolver" not in raw_none
+    assert [s["sub_question_length"] for s in none["plan"]] == [len(SUB_QUESTION), len("como resolver")]
+    assert "123.456.789-09" not in raw_redacted
+    assert redacted["plan"][0]["sub_question"] == "por que a venda do cpf [CPF] falhou"
+    assert full["plan"][0]["sub_question"] == SUB_QUESTION
 
 
 def test_request_line_has_keyed_user_ref_instead_of_user_id(caplog):
