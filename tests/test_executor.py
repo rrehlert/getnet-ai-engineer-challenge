@@ -138,3 +138,51 @@ def test_a_one_step_plan_never_calls_the_synthesizer():
     assert synth.seen == []
     assert result["steps"] == ["router", "knowledge", "knowledge_tool"]
     assert not result.get("step_results")
+
+
+# Ticket 03: a Step that depends on another runs after it, with its answer as findings.
+
+
+def dependent_route(*steps):
+    """A Router that returns this Plan: (agent, sub_question, depends_on) per Step, ids 1..n."""
+
+    def route(state):
+        return {
+            "plan": [
+                {"id": i, "agent": agent, "sub_question": q, "depends_on": deps}
+                for i, (agent, q, deps) in enumerate(steps, 1)
+            ],
+            "steps": ["router"],
+            "tokens": 1,
+        }
+
+    return route
+
+
+SUPPORT_THEN_KNOWLEDGE = dependent_route(
+    ("support", "Which model is Caixa 1?", []),
+    ("knowledge", "How do I set up Wi-Fi on that model?", [1]),
+)
+
+
+def run_dependent(route, knowledge=None, support=None, knowledge_corpus=None, synthesizer=None, user_id="cliente1988"):
+    graph = build_graph(
+        route,
+        knowledge or fake_specialist("knowledge"),
+        support or fake_specialist("support"),
+        synthesizer=synthesizer or FakeSynthesizer(),
+        knowledge_corpus=knowledge_corpus or fake_specialist("knowledge_corpus"),
+    )
+    return graph.invoke({"message": "Caixa 1 Wi-Fi?", "user_id": user_id, "history": []})
+
+
+def test_a_dependent_step_gets_the_dependency_answer_as_findings_but_not_its_evidence():
+    knowledge_corpus = fake_specialist("knowledge_corpus")
+
+    run_dependent(SUPPORT_THEN_KNOWLEDGE, knowledge_corpus=knowledge_corpus)
+
+    [seen] = knowledge_corpus.calls
+    assert seen["message"].startswith("How do I set up Wi-Fi on that model?")
+    assert "Findings from earlier Steps" in seen["message"]
+    assert "support: Which model is Caixa 1?" in seen["message"]  # the Support Step's answer
+    assert "support evidence" not in seen["message"]
