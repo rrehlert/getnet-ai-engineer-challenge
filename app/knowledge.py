@@ -12,8 +12,10 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelRequest,
+    ModelResponse,
     ToolCallLimitMiddleware,
     dynamic_prompt,
+    wrap_model_call,
 )
 from langchain.tools import BaseTool, tool
 from langchain_core.language_models import BaseChatModel
@@ -150,11 +152,28 @@ _WEB_TOOL_LINE = """
   the Message names another currency."""
 
 
+_FINDINGS_RULE = """
+
+The Message carries findings from an earlier Step: the Merchant's account facts, not
+product knowledge. Use them to choose what to search, always search the Corpus before
+answering, and don't repeat the findings: answer only the how-to part."""
+
+
 def build_prompt(today: date, anonymous: bool = False, corpus_only: bool = False) -> str:
     prompt = ANONYMOUS_PROMPT if anonymous else PROMPT
-    return prompt.format(
+    prompt = prompt.format(
         today=today.isoformat(), weekday=today.strftime("%A"), web_tool="" if corpus_only else _WEB_TOOL_LINE
     )
+    return prompt + _FINDINGS_RULE if corpus_only else prompt
+
+
+@wrap_model_call
+def search_corpus_first(request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
+    """Forces `search_corpus` on a corpus-only agent's first call (no tool result yet): with
+    account findings in hand the model otherwise answers without the Corpus."""
+    if not any(isinstance(m, ToolMessage) for m in request.messages):
+        request = request.override(tool_choice=SEARCH_CORPUS)
+    return handler(request)
 
 
 def make_knowledge(
@@ -162,8 +181,9 @@ def make_knowledge(
 ) -> Node:
     """The Knowledge Agent node. `corpus_only` (a dependent Knowledge Step, ADR 0007) keeps only
     `search_corpus` (an allowlist: any other tool is dropped) and drops the web prompt line, so
-    findings from account data never reach the web. `escalate_to_human` comes from the
-    escalation middleware, as for the regular agent."""
+    findings from account data never reach the web, and forces a Corpus search on the first
+    call (`search_corpus_first`). `escalate_to_human` comes from the escalation middleware,
+    as for the regular agent."""
     if corpus_only:
         tools = [t for t in tools if t.name == SEARCH_CORPUS]
 
@@ -173,6 +193,8 @@ def make_knowledge(
             return build_prompt(today(), anonymous, corpus_only)
 
         middleware: list = [knowledge_prompt, ToolCallLimitMiddleware(run_limit=KNOWLEDGE_TOOL_CALL_LIMIT)]
+        if corpus_only:
+            middleware.append(search_corpus_first)
         if not anonymous:
             # Last: its after_model hook runs first, so an escalation is never refused by the limit.
             middleware.append(stop_on_escalation)

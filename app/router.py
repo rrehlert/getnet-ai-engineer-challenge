@@ -40,6 +40,11 @@ Splitting rules:
 - `depends_on`: put the id of a `support` Step only in a `knowledge` Step that
   needs that Step's account facts to answer (e.g. "why was my sale declined and how
   do I fix it?"). Otherwise leave it empty. Never more than one id.
+- When a how-to part refers to the Merchant's own terminal, sale or account ("Caixa 1",
+  "my machine", "that model", "my last sale"), its details are account data: plan a
+  `support` Step that looks them up first and a `knowledge` Step that depends on it,
+  even when the account part is stated rather than asked (e.g. "Caixa 1 is offline: how
+  do I set up Wi-Fi on that model?").
 - `unsupported` and `human` are always a Plan's only Step: when any part of the
   Message is one of them, return just that one Step.
 - Write each sub_question as a self-contained question in the SAME language as the

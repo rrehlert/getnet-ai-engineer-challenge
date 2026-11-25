@@ -244,3 +244,14 @@ def test_router_prompt_has_the_splitting_rules():
 
     assert "Step" in prompt and "depends_on" in prompt and "3" in prompt
     assert "only Step" in prompt
+
+
+def test_router_prompt_plans_a_support_step_first_when_a_how_to_refers_to_the_merchants_own_terminal():
+    # Live check (ticket 07): "Caixa 1 is offline: how do I set up Wi-Fi on that model?" got one
+    # knowledge Step; the model of Caixa 1 is account data.
+    from app.router import system_prompt
+
+    prompt = system_prompt("cliente1988")
+
+    assert "that model" in prompt and "Caixa 1" in prompt
+    assert "even when" in prompt

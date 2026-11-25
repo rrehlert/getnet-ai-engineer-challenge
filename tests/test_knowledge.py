@@ -14,9 +14,11 @@ class ScriptedModel(GenericFakeChatModel):
 
     bound: tuple = ()
     seen: list = []
+    tool_choices: list = []
 
     def bind_tools(self, tools, **kwargs):
         self.bound = tuple(t.name for t in tools)
+        self.tool_choices.append(kwargs.get("tool_choice"))
         return self
 
     def _generate(self, messages, *args, **kwargs):
@@ -37,7 +39,7 @@ def final(text):
 
 
 def scripted(*replies):
-    return ScriptedModel(messages=iter(replies), seen=[])
+    return ScriptedModel(messages=iter(replies), seen=[], tool_choices=[])
 
 
 class FakeIndex:
@@ -267,3 +269,33 @@ def test_a_corpus_only_agent_keeps_only_search_corpus_whatever_other_tools_are_c
                    today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": None})
 
     assert model.bound == ("search_corpus",)
+
+
+def test_a_corpus_only_agent_must_search_the_corpus_on_its_first_call_then_chooses_freely():
+    # A dependent Step gets account findings; without a forced first search it answers from them
+    # alone and never reaches the Corpus (live check, ticket 07).
+    model = scripted(call("search_corpus", "recusada saldo insuficiente"), final("ok"))
+
+    out = make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)(
+        {"message": "how do I fix it?", "user_id": "u"}
+    )
+
+    assert model.tool_choices == ["search_corpus", None]
+    assert out["answer"] == "ok"
+
+
+def test_the_regular_agent_is_never_forced_to_search():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "wifi", "user_id": "u"})
+
+    assert model.tool_choices == [None]
+
+
+def test_a_corpus_only_prompt_says_findings_are_account_facts_and_to_search_before_answering():
+    from app.knowledge import build_prompt
+
+    prompt = build_prompt(TODAY, corpus_only=True)
+
+    assert "findings" in prompt and "always search the Corpus" in prompt
+    assert "findings" not in build_prompt(TODAY)
