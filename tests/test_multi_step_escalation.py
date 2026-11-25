@@ -1,0 +1,65 @@
+"""Escalation across Steps (multi-intent ticket 05): a Step that escalates doesn't stop the
+others; the Synthesizer answers the rest, then the Escalator hands over with every Step's
+Evidence. Fake Router, specialists, Synthesizer, Critic and Escalator; no model calls."""
+
+import pytest
+
+from app.graph import build_graph
+from app.store import Store
+from tests.test_conversations import chat, client_with
+from tests.test_escalation import BRIEF, TRANSFER, SpyEscalator
+from tests.test_executor import FakeSynthesizer, fake_specialist, plan_route
+
+TWO_STEPS = (("support", "Why is Caixa 1 offline?"), ("knowledge", "How do I set up Wi-Fi?"))
+
+
+def escalating_support(state):
+    return {
+        "answer": "",
+        "escalation_reason": "terminal blocked; needs a replacement",
+        "evidence": [{"tool": "get_terminal_status", "content": "Caixa 1: blocked"}],
+        "sources": [],
+        "steps": ["support", "get_terminal_status", "escalate_to_human"],
+        "tokens": 5,
+    }
+
+
+class FakeCritic:
+    def __init__(self):
+        self.seen = []
+
+    def __call__(self, state):
+        self.seen.append(state)
+        return {"uncovered": [1], "steps": ["critic"]}
+
+
+def graph(escalator=None, critic=None, synthesizer=None, knowledge=None, support=escalating_support):
+    return build_graph(
+        plan_route(*TWO_STEPS),
+        knowledge or fake_specialist("knowledge"),
+        support,
+        escalator=escalator or SpyEscalator(),
+        synthesizer=synthesizer or FakeSynthesizer("Wi-Fi: open Settings > Network."),
+        critic=critic or FakeCritic(),
+    )
+
+
+def run(user_id="cliente1988", **kwargs):
+    return graph(**kwargs).invoke(
+        {"message": "Why is Caixa 1 offline, and how do I set up Wi-Fi?", "user_id": user_id, "history": []}
+    )
+
+
+def test_a_step_that_escalates_still_lets_the_other_answer_then_the_escalator_gets_every_steps_evidence():
+    escalator, knowledge = SpyEscalator(), fake_specialist("knowledge")
+
+    result = run(escalator=escalator, knowledge=knowledge)
+
+    assert [c["message"] for c in knowledge.calls] == ["How do I set up Wi-Fi?"]
+    [state] = escalator.states
+    assert {e["tool"] for e in state["evidence"]} == {"get_terminal_status", "knowledge_tool"}
+    assert state["sources"] == [{"url": "https://knowledge.example", "title": "knowledge"}]
+    assert "terminal blocked; needs a replacement" in state["escalation_reason"]
+    assert result["answer"] == "Wi-Fi: open Settings > Network.\n\n" + TRANSFER
+    assert result["handoff"] == BRIEF
+    assert result["steps"][-2:] == ["synthesizer", "escalator"]
