@@ -125,6 +125,49 @@ def test_the_critic_ignores_ids_outside_the_plan():
     assert replanner.seen == [] and result["uncovered"] == []
 
 
+def test_chat_plan_includes_the_replan_steps_and_the_request_line_logs_replanned(caplog):
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.test_auth import auth
+    from tests.test_chat_api import post
+    from tests.test_observability import lines
+
+    caplog.set_level(logging.INFO)
+    graph = build_graph(CountingRoute(*TWO_STEPS), fake_specialist("knowledge"), fake_specialist("support"),
+                        critic=FakeCritic([2]), replanner=FakeReplanner(("knowledge", "Wi-Fi on the Get Smart?")))
+
+    body = post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False))).json()
+
+    assert [(s["id"], s["agent"]) for s in body["plan"]] == [(1, "support"), (2, "knowledge"), (3, "knowledge")]
+    assert body["replanned"] is True
+    [(_, line)] = lines(caplog, "request")
+    assert line["replanned"] is True
+    assert [s["id"] for s in line["plan"]] == [1, 2, 3]
+
+
+def test_without_a_replan_the_request_line_logs_replanned_false(caplog):
+    import logging
+
+    from fastapi.testclient import TestClient
+
+    from app.main import create_app
+    from tests.test_auth import auth
+    from tests.test_chat_api import post
+    from tests.test_observability import lines
+
+    caplog.set_level(logging.INFO)
+    graph = build_graph(CountingRoute(*TWO_STEPS), fake_specialist("knowledge"), fake_specialist("support"))
+
+    body = post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False))).json()
+
+    assert body["replanned"] is False
+    [(_, line)] = lines(caplog, "request")
+    assert line["replanned"] is False
+
+
 def test_an_escalated_step_skips_the_critic():
     def escalating_support(state):
         return {"answer": "", "escalation_reason": "terminal blocked", "steps": ["support"]}
