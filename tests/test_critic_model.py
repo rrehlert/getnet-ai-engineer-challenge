@@ -31,7 +31,7 @@ class FakeStructuredModel:
 
 def result(sub_question, answer):
     return {"agent": "knowledge", "sub_question": sub_question, "answer": answer, "sources": [], "evidence": [],
-            "escalation_reason": "", "steps": [], "tokens": 0}
+            "escalation_reason": "", "trace": [], "tokens": 0}
 
 
 STATE = {

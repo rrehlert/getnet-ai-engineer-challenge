@@ -137,7 +137,7 @@ class StepResult(TypedDict):
     sources: list[Source]
     evidence: list[Evidence]
     escalation_reason: str  # "" when the Step didn't escalate
-    steps: list[str]  # this Step's own steps (also accumulated in the state's `steps`)
+    trace: list[str]  # the nodes and tools this Step ran (also accumulated in the state's `steps`)
     tokens: int
 
 
@@ -175,7 +175,7 @@ class GraphState(TypedDict):
     tokens: Annotated[int, operator.add]
 
 
-class StepTask(TypedDict):
+class StepInput(TypedDict):
     """The input `Send` gives the step node: the Step, plus what its specialist sees of the state."""
 
     step: PlanStep
@@ -274,7 +274,7 @@ def _planned(route_fn: Node) -> Node:
 STEP_NODE = "step"  # the Executor's node: runs one Step of a multi-step Plan
 # After every round of Steps: sends the Steps that became ready, else the Synthesizer.
 EXECUTOR_NODE = "executor"
-SYNTHESIZER_STEP = "synthesizer"
+SYNTHESIZER_NODE = "synthesizer"
 KNOWLEDGE_CORPUS = "knowledge_corpus"  # the specialists key of the Corpus-only Knowledge Agent
 
 
@@ -295,7 +295,7 @@ def joined_answers(state: GraphState) -> str:
 
 def fallback_synthesizer(state: GraphState) -> dict:
     """The Synthesizer without a model: the Step answers joined."""
-    return {"answer": joined_answers(state), "steps": [SYNTHESIZER_STEP]}
+    return {"answer": joined_answers(state), "steps": [SYNTHESIZER_NODE]}
 
 
 def usable_answer(result: StepResult) -> str:
@@ -315,49 +315,49 @@ def ready_steps(plan: list[PlanStep], step_results: dict[int, StepResult] | None
 
 def send_ready_steps(state: GraphState, plan: list[PlanStep] | None = None) -> list[Send]:
     """The Executor's dispatch: one `Send` to the step node per ready Step (`ready_steps` of
-    `plan`, default the state's, against the state's `step_results`). A dependent Step's task
+    `plan`, default the state's, against the state's `step_results`). A dependent Step's input
     carries its dependencies' usable answers as `findings`. Empty when nothing is ready."""
     results = state.get("step_results") or {}
     sends = []
     for step in ready_steps(plan if plan is not None else state.get("plan") or [], results):
         findings = [a for a in (usable_answer(results[d]) for d in step["depends_on"]) if a]
-        task: StepTask = {"step": step, "user_id": state["user_id"], "history": state.get("history", []),
+        step_input: StepInput = {"step": step, "user_id": state["user_id"], "history": state.get("history", []),
                           "findings": findings}
-        sends.append(Send(STEP_NODE, task))
+        sends.append(Send(STEP_NODE, step_input))
     return sends
 
 
 FINDINGS_HEADER = "Findings from earlier Steps:"
 
 
-def step_message(task: StepTask) -> str:
+def step_message(step_input: StepInput) -> str:
     """The Step's sub-question, followed by the findings block when it has findings."""
-    question, findings = task["step"]["sub_question"], task.get("findings") or []
+    question, findings = step_input["step"]["sub_question"], step_input.get("findings") or []
     if not findings:
         return question
     return "\n\n".join([question, FINDINGS_HEADER, *findings])
 
 
-def step_state(task: StepTask) -> GraphState:
+def step_state(step_input: StepInput) -> GraphState:
     """What a Step's specialist sees: the history, and the Step's sub-question (plus any
     findings from the Steps it depends on) as the current Message."""
-    step = task["step"]
+    step = step_input["step"]
     return {
-        "message": step_message(task),
-        "user_id": task["user_id"],
-        "history": task["history"],
+        "message": step_message(step_input),
+        "user_id": step_input["user_id"],
+        "history": step_input["history"],
         "intent": step["agent"],
         "steps": [],
         "tokens": 0,
     }
 
 
-def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
-    """Run one Step: its specialist (by Step agent) on `step_state(task)`; an anonymous
+def run_step(step_input: StepInput, specialists: dict[str, Node]) -> dict:
+    """Run one Step: its specialist (by Step agent) on `step_state(step_input)`; an anonymous
     visitor's `support` / `human` Step gets the login reply, no model. Returns the Step's
     slot in `step_results`, plus its `steps` and `tokens` for the state's totals."""
-    step = task["step"]
-    if is_login_step(step, task["user_id"]):
+    step = step_input["step"]
+    if is_login_step(step, step_input["user_id"]):
         node = login_reply
     elif step["agent"] == "knowledge" and step["depends_on"]:
         # Corpus only (ADR 0007): a Step that may carry account data never reaches the web.
@@ -369,7 +369,7 @@ def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
         node = specialists[step["agent"]]
     else:
         raise ValueError(f"no specialist runs a {step['agent']!r} Step")
-    update = node(step_state(task))
+    update = node(step_state(step_input))
     steps, tokens = update.get("steps", []), update.get("tokens", 0)
     result: StepResult = {
         "agent": step["agent"],
@@ -378,17 +378,17 @@ def run_step(task: StepTask, specialists: dict[str, Node]) -> dict:
         "sources": update.get("sources", []),
         "evidence": update.get("evidence", []),
         "escalation_reason": specialist_reason(update),
-        "steps": steps,
+        "trace": steps,
         "tokens": tokens,
     }
     return {"step_results": {step["id"]: result}, "steps": steps, "tokens": tokens}
 
 
-def _step_node(specialists: dict[str, Node]) -> Callable[[StepTask], dict]:
+def _step_node(specialists: dict[str, Node]) -> Callable[[StepInput], dict]:
     """The Executor's step node over these specialists."""
 
-    def node(task: StepTask) -> dict:
-        return run_step(task, specialists)
+    def node(step_input: StepInput) -> dict:
+        return run_step(step_input, specialists)
 
     return node
 
@@ -421,11 +421,11 @@ def _after_steps(state: GraphState) -> str | list[Send]:
     unrun = [s["id"] for s in state.get("plan") or [] if s["id"] not in (state.get("step_results") or {})]
     if unrun:
         log.warning("Steps %s can never run (unmet dependencies); synthesizing without them", unrun)
-    return SYNTHESIZER_STEP
+    return SYNTHESIZER_NODE
 
 
-CRITIC_STEP = "critic"
-REPLAN_STEP = "replan"
+CRITIC_NODE = "critic"
+REPLAN_NODE = "replan"
 
 
 def always_covered(state: GraphState) -> dict:
@@ -462,7 +462,7 @@ def _after_synthesizer(state: GraphState) -> str:
         return ESCALATOR_STEP
     if state.get("replanned"):
         return END
-    return CRITIC_STEP
+    return CRITIC_NODE
 
 
 def step_reasons(state: GraphState) -> str:
@@ -494,7 +494,7 @@ def replan_room(plan: list[PlanStep] | None) -> int:
 def _after_critic(state: GraphState) -> str:
     """Gaps on the first pass, with room left in the Plan → Replan; otherwise done."""
     if state.get("uncovered") and not state.get("replanned") and replan_room(state.get("plan")):
-        return REPLAN_STEP
+        return REPLAN_NODE
     return END
 
 
@@ -594,11 +594,11 @@ def build_graph(
     builder.add_node("support", support)
     builder.add_node(LOGIN_STEP, login_reply)
     builder.add_node(ESCALATOR_STEP, _escalating(escalator))
-    builder.add_node(STEP_NODE, _step_node(specialists), input_schema=StepTask)
+    builder.add_node(STEP_NODE, _step_node(specialists), input_schema=StepInput)
     builder.add_node(EXECUTOR_NODE, lambda state: {})
-    builder.add_node(SYNTHESIZER_STEP, _synthesized(synthesizer))
-    builder.add_node(CRITIC_STEP, _criticized(critic))
-    builder.add_node(REPLAN_STEP, _replanned(replanner))
+    builder.add_node(SYNTHESIZER_NODE, _synthesized(synthesizer))
+    builder.add_node(CRITIC_NODE, _criticized(critic))
+    builder.add_node(REPLAN_NODE, _replanned(replanner))
 
     builder.add_edge(START, "router")
     builder.add_conditional_edges(
@@ -619,11 +619,11 @@ def build_graph(
     builder.add_edge(ESCALATOR_STEP, END)
     builder.add_edge(STEP_NODE, EXECUTOR_NODE)
     builder.add_conditional_edges(
-        EXECUTOR_NODE, _after_steps, {STEP_NODE: STEP_NODE, SYNTHESIZER_STEP: SYNTHESIZER_STEP}
+        EXECUTOR_NODE, _after_steps, {STEP_NODE: STEP_NODE, SYNTHESIZER_NODE: SYNTHESIZER_NODE}
     )
     builder.add_conditional_edges(
-        SYNTHESIZER_STEP, _after_synthesizer, {ESCALATOR_STEP: ESCALATOR_STEP, CRITIC_STEP: CRITIC_STEP, END: END}
+        SYNTHESIZER_NODE, _after_synthesizer, {ESCALATOR_STEP: ESCALATOR_STEP, CRITIC_NODE: CRITIC_NODE, END: END}
     )
-    builder.add_conditional_edges(CRITIC_STEP, _after_critic, {REPLAN_STEP: REPLAN_STEP, END: END})
-    builder.add_edge(REPLAN_STEP, EXECUTOR_NODE)  # the new Steps are the ready ones; none → Synthesizer
+    builder.add_conditional_edges(CRITIC_NODE, _after_critic, {REPLAN_NODE: REPLAN_NODE, END: END})
+    builder.add_edge(REPLAN_NODE, EXECUTOR_NODE)  # the new Steps are the ready ones; none → Synthesizer
     return builder.compile()

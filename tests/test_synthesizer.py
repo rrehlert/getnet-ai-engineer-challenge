@@ -27,9 +27,9 @@ STATE = {
     "history": [{"role": "user", "content": "oi"}, {"role": "assistant", "content": "olá"}],
     "step_results": {
         2: {"agent": "knowledge", "sub_question": "Como configuro o Wi-Fi?", "answer": "Menu > Wi-Fi.",
-            "sources": [], "evidence": [], "escalation_reason": "", "steps": [], "tokens": 0},
+            "sources": [], "evidence": [], "escalation_reason": "", "trace": [], "tokens": 0},
         1: {"agent": "support", "sub_question": "Por que a Caixa 1 está offline?", "answer": "Sem sinal desde ontem.",
-            "sources": [], "evidence": [], "escalation_reason": "", "steps": [], "tokens": 0},
+            "sources": [], "evidence": [], "escalation_reason": "", "trace": [], "tokens": 0},
     },
     "steps": [],
     "tokens": 0,

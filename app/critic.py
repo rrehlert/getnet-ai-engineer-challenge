@@ -11,7 +11,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import HumanMessage, SystemMessage
 from pydantic import BaseModel, Field
 
-from app.graph import CRITIC_STEP, GraphState, Node
+from app.graph import CRITIC_NODE, GraphState, Node
 
 log = logging.getLogger(__name__)
 
@@ -43,7 +43,7 @@ def make_critic(model: BaseChatModel) -> Node:
     structured = model.with_structured_output(CriticOutput, include_raw=True, method="function_calling")
 
     def criticize(state: GraphState) -> dict:
-        update = {"uncovered": [], "steps": [CRITIC_STEP], "tokens": 0}
+        update = {"uncovered": [], "steps": [CRITIC_NODE], "tokens": 0}
         system = PROMPT.format(sub_questions=format_sub_questions(state), reply=state.get("answer", ""))
         try:
             result = structured.invoke([SystemMessage(system), HumanMessage(state["message"])])

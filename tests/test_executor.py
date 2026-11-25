@@ -72,7 +72,7 @@ def test_two_steps_both_run_each_in_its_slot_and_the_synthesizer_gets_both():
     assert slots[1]["agent"] == "support" and slots[1]["answer"] == "support: Why is Caixa 1 offline?"
     assert slots[1]["sub_question"] == "Why is Caixa 1 offline?"
     assert slots[2]["agent"] == "knowledge" and slots[2]["answer"] == "knowledge: How do I set up Wi-Fi?"
-    assert slots[2]["steps"] == ["knowledge", "knowledge_tool"] and slots[2]["tokens"] == 7
+    assert slots[2]["trace"] == ["knowledge", "knowledge_tool"] and slots[2]["tokens"] == 7
     assert len(synth.seen) == 1
     assert set(synth.seen[0]["step_results"]) == {1, 2}
     assert result["answer"] == "the one reply"
@@ -125,7 +125,7 @@ def test_an_anonymous_mixed_plan_gets_the_login_reply_for_the_support_step_only(
 
     assert support.calls == []
     slots = synth.seen[0]["step_results"]
-    assert slots[1]["answer"] == LOGIN_REPLY and slots[1]["steps"] == ["login"]
+    assert slots[1]["answer"] == LOGIN_REPLY and slots[1]["trace"] == ["login"]
     assert slots[2]["answer"] == "knowledge: wifi?"
     assert result["answer"] == "the one reply"
 

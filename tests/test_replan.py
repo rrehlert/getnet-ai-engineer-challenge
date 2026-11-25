@@ -9,7 +9,7 @@ from tests.test_router import FakeStructuredModel
 
 def result(agent, sub_question, answer):
     return {"agent": agent, "sub_question": sub_question, "answer": answer, "sources": [], "evidence": [],
-            "escalation_reason": "", "steps": [], "tokens": 0}
+            "escalation_reason": "", "trace": [], "tokens": 0}
 
 
 STATE = {

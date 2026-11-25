@@ -12,7 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import SYNTHESIZER_STEP, GraphState, Node, ordered_results
+from app.graph import SYNTHESIZER_NODE, GraphState, Node, ordered_results
 
 log = logging.getLogger(__name__)
 
@@ -55,7 +55,7 @@ def format_parts(state: GraphState) -> str:
 
 def make_synthesizer(model: BaseChatModel) -> Node:
     def synthesize(state: GraphState) -> dict:
-        update = {"answer": "", "steps": [SYNTHESIZER_STEP], "tokens": 0}
+        update = {"answer": "", "steps": [SYNTHESIZER_NODE], "tokens": 0}
         try:
             reply = model.invoke([SystemMessage(system_prompt(state)), *conversation_messages(state)])
         except Exception as exc:
