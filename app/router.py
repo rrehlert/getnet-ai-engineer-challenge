@@ -7,7 +7,7 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type
+from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type, replan_room
 
 log = logging.getLogger(__name__)
 
@@ -105,12 +105,12 @@ def fallback_plan(message: str) -> list[PlanStep]:
     return [{"id": 1, "agent": "knowledge", "sub_question": message, "depends_on": []}]
 
 
-def repair_plan(steps: list[Step], message: str) -> list[PlanStep]:
+def repair_plan(steps: list[Step], message: str, max_steps: int = MAX_STEPS) -> list[PlanStep]:
     """The model's Steps as a valid Plan; never fails, each repair logs a warning.
 
     Empty → `fallback_plan`. `unsupported`/`human` mixed with others → that Step alone
     (checked before the Step limit, so such a part is never cut off). More than
-    `MAX_STEPS` → the first ones. Ids renumbered 1..n in order. A blank sub-question →
+    `max_steps` (default `MAX_STEPS`) → the first ones. Ids renumbered 1..n in order. A blank sub-question →
     the whole Message. An invalid `depends_on` (anything but exactly one existing
     `support` Step, from a `knowledge` Step) → dropped: the Step runs in parallel."""
     if not steps:
@@ -120,9 +120,9 @@ def repair_plan(steps: list[Step], message: str) -> list[PlanStep]:
     if alone is not None and len(steps) > 1:
         log.warning("router mixed %s with other Steps; keeping that Step only", alone.agent)
         steps = [alone]
-    if len(steps) > MAX_STEPS:
-        log.warning("router returned %d steps; keeping the first %d", len(steps), MAX_STEPS)
-        steps = steps[:MAX_STEPS]
+    if len(steps) > max_steps:
+        log.warning("router returned %d steps; keeping the first %d", len(steps), max_steps)
+        steps = steps[:max_steps]
 
     new_id: dict[int, int] = {}
     for i, s in enumerate(steps, start=1):
@@ -195,7 +195,7 @@ unchanged. Return no Steps when nothing could help. Intents:
 
 Rules: `agent` is knowledge or support only. Number the new Steps 1, 2, 3...; `depends_on`
 may only point at a new support Step, from a new knowledge Step. Write each sub_question
-as a self-contained question in the SAME language as the Message. At most """ + str(MAX_STEPS) + """ Steps.
+as a self-contained question in the SAME language as the Message. At most {room} new Step(s).
 Leave `reply` empty.
 
 {identity}
@@ -224,11 +224,12 @@ def make_replanner(model: BaseChatModel) -> Node:
 
     def replan(state: GraphState) -> dict:
         update = {"plan": [], "steps": ["router"], "tokens": 0}
+        room = replan_room(state.get("plan"))
         identity = (
             ANONYMOUS_IDENTITY if state["user_id"] is None else MERCHANT_IDENTITY.format(user_id=state["user_id"])
         )
         system = REPLAN_PROMPT.format(
-            identity=identity, steps=format_plan_results(state),
+            identity=identity, steps=format_plan_results(state), room=room,
             uncovered=", ".join(str(i) for i in state.get("uncovered") or []),
         )
         try:
@@ -248,6 +249,6 @@ def make_replanner(model: BaseChatModel) -> Node:
         if not steps:
             log.warning("Replan returned no new Steps")
             return update
-        return {**update, "plan": repair_plan(steps, state["message"])}
+        return {**update, "plan": repair_plan(steps, state["message"], max_steps=room)}
 
     return replan

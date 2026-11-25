@@ -64,3 +64,15 @@ def test_unparseable_or_empty_output_gives_no_new_steps(caplog):
     assert make_replanner(FakeStructuredModel(parsing_error=ValueError("bad")))(STATE)["plan"] == []
     assert make_replanner(FakeStructuredModel(Plan(steps=[])))(STATE)["plan"] == []
     assert "Replan" in caplog.text
+
+
+def test_the_replan_only_gets_room_for_the_steps_left_under_the_plan_limit():
+    # A 2-Step Plan: the merged Plan stays at 3 Steps at most, so 1 new Step.
+    model = FakeStructuredModel(Plan(steps=[Step(id=1, agent="knowledge", sub_question="Wi-Fi on the Get Smart?"),
+                                            Step(id=2, agent="support", sub_question="Caixa 1 model?")]))
+
+    update = make_replanner(model)(STATE)
+
+    assert [s["sub_question"] for s in update["plan"]] == ["Wi-Fi on the Get Smart?"]
+    system, *_ = model.seen
+    assert "At most 1 new Step" in system.text

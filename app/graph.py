@@ -476,9 +476,14 @@ def _escalating(escalator: Node) -> Node:
     return node
 
 
+def replan_room(plan: list[PlanStep] | None) -> int:
+    """How many new Steps a Replan may add: the merged Plan keeps at most `MAX_STEPS` Steps."""
+    return max(0, MAX_STEPS - len(plan or []))
+
+
 def _after_critic(state: GraphState) -> str:
-    """Gaps on the first pass → Replan; otherwise done."""
-    if state.get("uncovered") and not state.get("replanned"):
+    """Gaps on the first pass, with room left in the Plan → Replan; otherwise done."""
+    if state.get("uncovered") and not state.get("replanned") and replan_room(state.get("plan")):
         return REPLAN_STEP
     return END
 
@@ -490,20 +495,24 @@ def no_replan(state: GraphState) -> dict:
 
 def _replanned(replanner: Node) -> Node:
     """The Replan node: the Router Agent's new Steps for the gaps (ids 1..n, as `repair_plan`
-    gives them) join the Plan with ids continuing after the existing ones; prior Step
+    gives them) join the Plan with ids continuing after the existing ones, the first
+    `replan_room` of them only (a kept Step's dependency on a cut one is dropped); prior Step
     results are kept; `replanned` is set, so this runs at most once."""
 
     def node(state: GraphState) -> dict:
         update = replanner(state)
         plan = list(state.get("plan") or [])
         offset = max((s["id"] for s in plan), default=0)
-        new_steps: list[PlanStep] = []
-        for s in update.get("plan") or []:
-            if s["agent"] in ALONE_INTENTS:
-                log.warning("Replan returned a %s Step; dropped", s["agent"])
-                continue
-            new_steps.append({**s, "id": s["id"] + offset, "depends_on": [d + offset for d in s["depends_on"]]})
-        plan += new_steps
+        new_steps = [s for s in update.get("plan") or [] if s["agent"] not in ALONE_INTENTS]
+        room = replan_room(plan)
+        if len(new_steps) > room:
+            log.warning("Replan returned %d Steps; keeping the first %d (Plan limit)", len(new_steps), room)
+            new_steps = new_steps[:room]
+        kept = {s["id"] for s in new_steps}
+        plan += [
+            {**s, "id": s["id"] + offset, "depends_on": [d + offset for d in s["depends_on"] if d in kept]}
+            for s in new_steps
+        ]
         return {**update, "plan": plan, "plan_type": plan_type(plan), "replanned": True}
 
     return node

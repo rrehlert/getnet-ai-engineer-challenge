@@ -97,24 +97,29 @@ def test_a_replan_never_happens_twice_even_if_a_gap_remains():
     result = run(CountingRoute(*TWO_STEPS), critic, replanner)
 
     assert len(replanner.seen) == 1 and len(critic.seen) == 1
-    assert [s["id"] for s in result["plan"]] == [1, 2, 3, 4]
+    assert [s["id"] for s in result["plan"]] == [1, 2, 3]
 
 
-def test_a_dependent_replan_step_waits_for_its_new_dependency():
+def test_the_merged_plan_keeps_at_most_3_steps_and_a_kept_step_loses_a_dependency_that_was_cut():
     def replanner(state):
-        return {"plan": [{"id": 1, "agent": "support", "sub_question": "Caixa 1 model?", "depends_on": []},
-                         {"id": 2, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": [1]}]}
+        return {"plan": [{"id": 1, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": [2]},
+                         {"id": 2, "agent": "support", "sub_question": "Caixa 1 model?", "depends_on": []}]}
 
-    knowledge = fake_specialist("knowledge")
+    result = run(CountingRoute(*TWO_STEPS), FakeCritic([2]), replanner)
 
-    result = run(CountingRoute(*TWO_STEPS), FakeCritic([2]), replanner, knowledge=knowledge)
+    assert result["plan"][2:] == [{"id": 3, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": []}]
+    assert set(result["step_results"]) == {1, 2, 3}
 
-    assert result["plan"][2:] == [
-        {"id": 3, "agent": "support", "sub_question": "Caixa 1 model?", "depends_on": []},
-        {"id": 4, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": [3]},
-    ]
-    assert set(result["step_results"]) == {1, 2, 3, 4}
-    assert "support: Caixa 1 model?" in knowledge.calls[-1]["message"] + str(knowledge.calls[-1])
+
+def test_a_full_plan_is_never_replanned():
+    three = (("support", "a?"), ("knowledge", "b?"), ("knowledge", "c?"))
+    critic, replanner = FakeCritic([1]), FakeReplanner(("knowledge", "again?"))
+
+    result = run(CountingRoute(*three), critic, replanner)
+
+    assert replanner.seen == []
+    assert [s["id"] for s in result["plan"]] == [1, 2, 3]
+    assert not result.get("replanned")
 
 
 def test_a_one_step_plan_never_calls_the_critic():
