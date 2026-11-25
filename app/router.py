@@ -7,7 +7,7 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type, replan_room, single_step_plan
+from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, replan_room, single_step_plan
 
 log = logging.getLogger(__name__)
 
@@ -174,7 +174,7 @@ def make_router(model: BaseChatModel) -> Node:
         intent = plan[0]["agent"]  # the primary Intent
         update = {
             "steps": ["router"], "tokens": usage.get("total_tokens", 0),
-            "plan": plan, "plan_type": plan_type(plan), "intent": intent,
+            "plan": plan, "intent": intent,
         }
         if intent == "unsupported":
             update["answer"] = reply if reply.strip() else REFUSAL

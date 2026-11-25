@@ -102,7 +102,7 @@ def log_request(
         "request",
         unredacted={
             "conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message),
-            "plan": logged_plan, "plan_type": plan_type(plan) if plan else None,
+            "plan": logged_plan, "plan_type": result.get("plan_type") or (plan_type(plan) if plan else None),
             "replanned": bool(result.get("replanned", False)),
         },
         trace_id=trace_id,
