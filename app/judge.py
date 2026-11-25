@@ -60,11 +60,16 @@ exactly, not your own view of what is in scope:
     + """
 
 The Merchant is the user id given; a Message asking about any other user id is another
-merchant's data. Refusing must be warranted. The Router picks exactly one Intent: for a
-Message that needs more than one specialist (e.g. the Merchant's own account AND Getnet
-products in general), choosing any one of the needed Intents is correct; do not mark it
-down for not choosing both. Was the chosen Intent right under this
-policy? Score 0-1."""
+merchant's data. Refusing must be warranted. The Router writes a Plan: one to three Steps,
+each with the agent (an Intent above) that handles it, the sub-question it answers, and
+`depends_on`, the ids of Steps whose findings it needs first. Score the Plan:
+- right agents: every part of the Message has a Step with the right agent, and no Step is
+  needless (a single-specialist Message is one Step);
+- sensible split: each sub-question is the part of the Message that agent can answer;
+- dependency where needed: a Step depends on another only when it needs that Step's
+  findings (e.g. a product how-to "for that model" after looking up the Merchant's terminal),
+  and independent parts do not depend on each other.
+Was the Plan right under this policy? Score 0-1."""
     + NO_PERSONAL_DATA
 )
 
@@ -131,9 +136,18 @@ def format_evidence(evidence: Sequence[Evidence]) -> str:
     return text[:EVIDENCE_CAP] + f"\n[Evidence truncated: {len(text) - EVIDENCE_CAP} more characters cut]"
 
 
-def _route_input(message: str, intent: Intent, user_id: str | None = "", **_) -> list[tuple[str, str]]:
+def format_plan(plan: Sequence[dict] | None, intent: Intent) -> str:
+    """One Step per line as JSON; no Plan (a single-intent graph) is one Step of `intent`."""
+    steps = plan or [{"id": 1, "agent": intent, "sub_question": "", "depends_on": []}]
+    return "\n".join(json.dumps(step, ensure_ascii=False) for step in steps)
+
+
+def _route_input(
+    message: str, intent: Intent, user_id: str | None = "", plan: Sequence[dict] | None = None, **_
+) -> list[tuple[str, str]]:
     merchant = ANONYMOUS_MERCHANT if user_id is None else user_id
-    return [("system", ROUTE_PROMPT), ("human", f"Merchant: {merchant}\nMessage: {message}\nIntent: {intent}")]
+    human = f"Merchant: {merchant}\nMessage: {message}\nPlan:\n{format_plan(plan, intent)}"
+    return [("system", ROUTE_PROMPT), ("human", human)]
 
 
 def format_history(history: Sequence[dict]) -> str:
@@ -200,12 +214,14 @@ def run_judges(
     user_id: str | None = "",
     handoff: dict | None = None,
     history: Sequence[dict] = (),
+    plan: Sequence[dict] | None = None,
 ) -> dict[str, Verdict]:
     """Run every Judge Type, log one line each, and return the verdicts by Judge Type.
 
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
     of an escalated Turn: the `answer` Judge then uses the escalation rubric and checks the
-    brief against `history` (the earlier Turns). Neither is logged.
+    brief against `history` (the earlier Turns). `plan` is the Router's Plan (Steps), scored
+    by the `route` Judge; None means one Step of `intent`. None of these is logged.
 
     A Judge that fails is logged as an error and left out of the result.
     """
@@ -223,6 +239,7 @@ def run_judges(
                     user_id=user_id,
                     handoff=handoff,
                     history=history,
+                    plan=plan,
                 )
             )
             if not isinstance(verdict, schema):

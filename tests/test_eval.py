@@ -16,6 +16,7 @@ from scripts.eval import (
     mixed_stats,
     report,
     run_eval,
+    success_checks,
     summarize,
     threshold_decision,
 )
@@ -32,6 +33,9 @@ def record(
     tokens=10,
     error=None,
     intents_needed=(),
+    plan_type="single",
+    plan_ok=None,
+    latency_ms=5,
 ):
     """A run record as the runner writes it; `coverage` is (intents_needed, fully_answered)."""
     verdicts = {judge_type: {"score": score, "reason": "r"} for judge_type, score in (scores or {}).items()}
@@ -55,8 +59,11 @@ def record(
         "missing_facts": [],
         "verdicts": verdicts,
         "tokens": tokens,
-        "latency_ms": 5,
+        "latency_ms": latency_ms,
         "error": error,
+        "plan_type": None if error else plan_type,
+        "plan_ok": plan_ok,
+        "replanned": False,
     }
 
 
@@ -292,7 +299,7 @@ def test_runner_records_each_run_with_checks_and_verdicts(tmp_path):
     assert first["verdicts"]["coverage"]["intents_needed"] == ["support", "knowledge"]
     assert first["error"] is None and isinstance(first["latency_ms"], int)
     [mixed] = [s for s in results["per_scenario"].values() if s["expected_intent"] == "support"]
-    assert mixed["routing_pass_rate"] == 1.0
+    assert mixed["routing_pass_rate"] == 0.0  # a one-Step Plan (`support`) misses `knowledge`
     assert results["labelled_mixed"]["agreement_rate"] == 1.0
 
 
@@ -400,7 +407,7 @@ def test_summary_shows_intents_overall_threshold_and_tokens(tmp_path):
 def results_of(records, **metadata):
     meta = {"reply_model": "openai:reply", "judge_model": "openai:judge", "dataset_sha256": "abc"} | metadata
     aggregates = aggregate(records)
-    return {"metadata": meta, **aggregates, "tokens": {"total": aggregates["overall"]["tokens"]}}
+    return {"metadata": meta, **aggregates, "tokens": {"total": aggregates["overall"]["tokens"]}, "runs": records}
 
 
 def test_compare_reports_improvements_and_regressions():
@@ -555,3 +562,202 @@ def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, m
     assert anonymous["agent"] == "router" and anonymous["routing_ok"] is True
     assert seen[0]["handoff"] is not None
     assert seen[1]["handoff"] is None
+
+
+# --- Orchestration: Plans in records, plan accuracy, plan-type breakdown, thresholds ---
+
+DEPENDENT_PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Why is Caixa 1 offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "Wi-Fi setup on that model", "depends_on": [1]},
+]
+
+
+class PlanGraph:
+    """A graph result as the orchestrating graph returns it (Plan, plan type, Replan flag)."""
+
+    def invoke(self, state):
+        if "Get Smart" in state["message"]:  # an older-shape result: no Plan at all
+            return {"intent": "knowledge", "answer": "Get Smart has a touchscreen.", "tokens": 5}
+        return {"intent": "support", "answer": "Offline; Wi-Fi steps.", "tokens": 50,
+                "plan": DEPENDENT_PLAN, "plan_type": "dependent", "replanned": True}
+
+
+def test_runner_records_plan_plan_type_and_replanned(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=PlanGraph(), runs=1)
+
+    single, mixed = results["runs"]
+    assert mixed["plan"] == DEPENDENT_PLAN
+    assert mixed["plan_type"] == "dependent" and mixed["replanned"] is True
+    assert mixed["routing_ok"] is True and mixed["plan_ok"] is True
+    assert single["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "", "depends_on": []}]
+    assert single["plan_type"] == "single" and single["replanned"] is False
+    assert single["plan_ok"] is None
+
+
+def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
+    import scripts.eval as eval_module
+
+    seen = []
+    real = eval_module.run_judges
+
+    def spy(model, **kwargs):
+        seen.append(kwargs)
+        return real(model, **kwargs)
+
+    monkeypatch.setattr(eval_module, "run_judges", spy)
+
+    run_eval_with(tmp_path, graph=PlanGraph(), runs=1)
+
+    assert seen[1]["plan"] == DEPENDENT_PLAN
+    assert [s["agent"] for s in seen[0]["plan"]] == ["knowledge"]
+
+
+def test_plan_accuracy_overall_and_per_labelled_scenario():
+    needed = ["support", "knowledge"]
+    records = [
+        record("14", "support", intents_needed=needed, plan_ok=True, plan_type="parallel"),
+        record("14", "support", intents_needed=needed, plan_ok=False),
+        record("15", "support", intents_needed=needed, plan_ok=True, plan_type="dependent"),
+        record("15", "support", intents_needed=needed, error="rate_limited"),  # failed: counts as wrong
+        record("01", "knowledge"),  # not labelled: left out
+    ]
+
+    accuracy = aggregate(records)["plan_accuracy"]
+
+    assert accuracy["scenarios"] == {
+        "14": {"runs": 2, "correct": 1, "rate": 0.5},
+        "15": {"runs": 2, "correct": 1, "rate": 0.5},
+    }
+    assert (accuracy["runs"], accuracy["correct"], accuracy["rate"]) == (4, 2, 0.5)
+
+
+def test_breakdown_by_plan_type():
+    records = [
+        record("01", tokens=10, latency_ms=100, facts_ok=True, coverage=(["knowledge"], True)),
+        record("02", tokens=20, latency_ms=200, facts_ok=False, coverage=(["support"], False)),
+        record("03", tokens=30, latency_ms=300),
+        record("14", "support", plan_type="dependent", tokens=100, latency_ms=1000, facts_ok=True),
+        record("14", "support", error="rate_limited"),  # no Plan: counted in errors, not a plan type
+    ]
+
+    by_type = aggregate(records)["by_plan_type"]
+
+    assert set(by_type) == {"single", "dependent"}
+    single = by_type["single"]
+    assert single["runs"] == 3
+    assert single["coverage_mean"] == pytest.approx(0.7)  # 1.0 and 0.4
+    assert single["fact_pass_rate"] == 0.5
+    assert single["tokens_mean"] == 20
+    assert single["latency_p50"] == 200 and single["latency_p90"] == 300
+    assert by_type["dependent"]["coverage_mean"] is None and by_type["dependent"]["fact_pass_rate"] == 1.0
+
+
+def checks_by_name(results, baseline):
+    return {c["name"]: c for c in success_checks(results, baseline)}
+
+
+NEEDED = ["support", "knowledge"]
+
+
+def orchestration_run(single_facts, single_routing=True, plan_ok=True, full=False):
+    """Two single-intent runs (facts as given) and one labelled Mixed run."""
+    return [
+        record("01", facts_ok=single_facts[0], routing_ok=single_routing),
+        record("02", facts_ok=single_facts[1]),
+        record("14", "support", intents_needed=NEEDED, plan_ok=plan_ok, coverage=(NEEDED, full)),
+    ]
+
+
+def test_success_thresholds_pass():
+    results = results_of(orchestration_run([True, False], full=True))
+    baseline = results_of(orchestration_run([True, True]))  # baseline facts 100%, run 50%: -50pp
+
+    checks = checks_by_name(results, results)
+
+    assert checks["mixed incomplete"]["value"] == 0 and checks["mixed incomplete"]["passed"] is True
+    assert checks["single-Step facts"]["passed"] is True  # equal to itself
+    assert checks["single-Step routing"]["passed"] is True
+    assert checks["plan accuracy"]["value"] == 1.0 and checks["plan accuracy"]["passed"] is True
+    assert checks_by_name(results, baseline)["single-Step facts"]["passed"] is False
+
+
+def test_success_thresholds_fail():
+    results = results_of(orchestration_run([True, True], single_routing=False, plan_ok=False, full=False))
+
+    checks = checks_by_name(results, None)
+
+    assert checks["mixed incomplete"]["value"] == 1.0 and checks["mixed incomplete"]["passed"] is False
+    assert checks["single-Step routing"]["value"] == 0.5 and checks["single-Step routing"]["passed"] is False
+    assert checks["plan accuracy"]["passed"] is False
+    assert checks["single-Step facts"]["passed"] is None  # no baseline to compare with
+
+
+def test_single_step_facts_threshold_is_five_points_below_baseline():
+    def run(facts):
+        return results_of([record(f"{i:02d}", facts_ok=f) for i, f in enumerate(facts)])
+
+    twenty = [True] * 20
+    nineteen = [True] * 19 + [False]  # 95%: exactly -5pp
+    eighteen = [True] * 18 + [False] * 2
+
+    assert checks_by_name(run(nineteen), run(twenty))["single-Step facts"]["passed"] is True
+    assert checks_by_name(run(eighteen), run(twenty))["single-Step facts"]["passed"] is False
+
+
+def test_single_step_facts_compare_only_scenarios_on_both_sides():
+    results = results_of([record("01", facts_ok=True)])
+    baseline = results_of([record("01", facts_ok=True), record("99", facts_ok=False)])  # 99 dropped since
+
+    check = checks_by_name(results, baseline)["single-Step facts"]
+
+    assert check["baseline"] == 1.0 and check["passed"] is True
+
+
+def test_summary_shows_plan_accuracy_and_plan_types():
+    results = results_of([
+        record("01", tokens=10, latency_ms=100, facts_ok=True),
+        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900),
+        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100),
+    ])
+    results["per_scenario"]["14"]["message"] = "Caixa 1 is offline: how do I set up Wi-Fi on that model?"
+
+    summary = format_summary(results)
+
+    assert "plan accuracy 1/2 = 50%" in summary
+    assert "14 1/2 = 50%" in summary and "Caixa 1 is offline" in summary
+    [dependent] = [line for line in summary.splitlines() if line.startswith("dependent")]
+    assert "runs   2" in dependent and "tokens 100" in dependent
+    assert "p50 900ms" in dependent and "p90 1100ms" in dependent
+    assert any(line.startswith("single") for line in summary.splitlines())
+
+
+def test_comparison_shows_plan_type_deltas_and_old_baselines_are_single():
+    old = record("01", tokens=100, latency_ms=1000, facts_ok=False)
+    del old["plan_type"], old["plan_ok"], old["replanned"]  # a baseline from before Plans
+    baseline = results_of([old])
+    del baseline["by_plan_type"]
+    current = results_of([
+        record("01", tokens=120, latency_ms=800, facts_ok=True),
+        record("14", "support", intents_needed=NEEDED, plan_type="parallel"),
+    ])
+
+    text = format_comparison(current, baseline)
+
+    [single] = [line for line in text.splitlines() if line.startswith("single")]
+    assert "facts +100pp" in single and "tokens +20" in single and "p50 -200ms" in single
+    assert any(line.startswith("parallel") and "only in run" in line for line in text.splitlines())
+
+
+def test_report_prints_success_thresholds_with_pass_fail(tmp_path):
+    path, _ = run_eval_with(tmp_path, graph=PlanGraph())
+    baseline = tmp_path / "baseline.json"
+    baseline.write_text(path.read_text(encoding="utf-8"), encoding="utf-8")
+
+    text = report(path, baseline_path=baseline)
+
+    lines = text.splitlines()
+    assert "success thresholds" in text
+    assert any("mixed incomplete" in line and "≤40%" in line and "FAIL" in line for line in lines)  # 1/1 incomplete
+    assert any("single-Step facts" in line and "PASS" in line for line in lines)
+    assert any("single-Step routing" in line and "PASS" in line for line in lines)
+    assert any("plan accuracy" in line and "≥90%" in line and "PASS" in line for line in lines)

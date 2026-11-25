@@ -324,6 +324,7 @@ def create_app(
             # An escalated Turn: the brief is judged (stored, never logged) against the Conversation.
             handoff=brief,
             history=history,
+            plan=result.get("plan"),
         )
         answer = verdicts.get("answer")
         # Only the `answer` Score flags; never a Mode change, never blocks the Merchant (ADR 0006).
