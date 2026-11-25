@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import get_args
 
-from app.graph import LOGIN_STEP, Agent, Intent, agent_for
+from app.graph import LOGIN_STEP, Agent, Intent, agent_for, plan_type
 from app.redact import redact, redact_value
 from app.settings import MessageMode, Settings
 
@@ -89,9 +89,20 @@ def log_request(
 ) -> None:
     result = result or {}
     intent: Intent | None = result.get("intent")
+    plan = result.get("plan") or []
+    # Ids, agents and dependencies as they are; each sub-question (derived from the Message)
+    # under the same `LOG_MESSAGES` mode as the Message.
+    logged_plan = [
+        {"id": s["id"], "agent": s["agent"], "depends_on": s["depends_on"],
+         **privacy.text_fields(sub_question=s["sub_question"])}
+        for s in plan
+    ]
     emit(
         "request",
-        unredacted={"conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message)},
+        unredacted={
+            "conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message),
+            "plan": logged_plan, "plan_type": plan_type(plan) if plan else None,
+        },
         trace_id=trace_id,
         user_ref=ANONYMOUS if user_id is None else privacy.user_ref(user_id),
         intent=intent,

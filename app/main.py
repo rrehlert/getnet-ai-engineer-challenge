@@ -17,7 +17,7 @@ from app.auth import OPERATORS, AuthSettings, InvalidToken, Principal, role_for
 from app.auth import Role as PrincipalRole
 from app.errors import AuthError
 from app.errors import error_response as _error
-from app.graph import HISTORY_TURNS, Agent, Intent, Node, Source, agent_for, build_graph
+from app.graph import HISTORY_TURNS, Agent, Intent, Node, PlanStep, Source, agent_for, build_graph, plan_intents
 from app.judge import FLAG_BELOW, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import EVENTS, EventBuffer, LogPrivacy, log_request, setup_logging
@@ -68,6 +68,9 @@ class ChatResponse(BaseModel):
     steps: list[str]
     trace_id: str
     conversation_id: str | None = None
+    # The Router Agent's Plan and its agents (Plan order, each once); empty when the graph didn't run.
+    intents: list[Intent] = []
+    plan: list[PlanStep] = []
 
 
 class ConversationSummary(BaseModel):
@@ -474,6 +477,8 @@ def create_app(
             steps=result.get("steps", []),
             trace_id=trace_id,
             conversation_id=conversation_id,
+            intents=plan_intents(result.get("plan", [])),
+            plan=result.get("plan", []),
         )
 
     def owner(caller: Annotated[Principal, Depends(principal)]) -> Principal:
