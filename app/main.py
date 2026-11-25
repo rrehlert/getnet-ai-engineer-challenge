@@ -17,7 +17,17 @@ from app.auth import OPERATORS, AuthSettings, InvalidToken, Principal, role_for
 from app.auth import Role as PrincipalRole
 from app.errors import AuthError
 from app.errors import error_response as _error
-from app.graph import HISTORY_TURNS, Agent, Intent, Node, Source, agent_for, build_graph
+from app.graph import (
+    HISTORY_TURNS,
+    Agent,
+    Intent,
+    Node,
+    PlanStep,
+    Source,
+    agent_for_result,
+    build_graph,
+    plan_intents,
+)
 from app.judge import FLAG_BELOW, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import EVENTS, EventBuffer, LogPrivacy, log_request, setup_logging
@@ -68,6 +78,10 @@ class ChatResponse(BaseModel):
     steps: list[str]
     trace_id: str
     conversation_id: str | None = None
+    # The Router Agent's Plan and its agents (Plan order, each once); empty when the graph didn't run.
+    intents: list[Intent] = []
+    plan: list[PlanStep] = []  # the final Plan, Replan Steps included
+    replanned: bool = False  # the Router Agent replanned once for the Critic's gaps
 
 
 class ConversationSummary(BaseModel):
@@ -105,22 +119,27 @@ def load_default_index():
 
 
 def build_default_graph(index):
-    """The production graph: Router, Knowledge, Customer Support and Escalator Agents."""
+    """The production graph: Router, Knowledge, Customer Support and Escalator Agents, the Synthesizer,
+    the Critic and the Replan, all on `LLM_MODEL`."""
+    from app.critic import make_critic
     from app.escalator import make_escalator
     from app.knowledge import default_web_search, make_knowledge, make_search_corpus
     from app.llm import make_chat_model
-    from app.router import make_router
+    from app.router import make_replanner, make_router
     from app.settings import get_settings
     from app.support import make_support
+    from app.synthesizer import make_synthesizer
 
     settings = get_settings()
     model = make_chat_model(settings)
-    tools = [
-        make_search_corpus(index, settings.relevance_threshold),
-        default_web_search(settings.tavily_api_key),
-    ]
+    search_corpus = make_search_corpus(index, settings.relevance_threshold)
+    tools = [search_corpus, default_web_search(settings.tavily_api_key)]
     return build_graph(
-        make_router(model), make_knowledge(model, tools), make_support(model), escalator=make_escalator(model)
+        make_router(model), make_knowledge(model, tools), make_support(model), escalator=make_escalator(model),
+        synthesizer=make_synthesizer(model),
+        # Dependent Knowledge Steps: Corpus only, no web search (ADR 0007).
+        knowledge_corpus=make_knowledge(model, [search_corpus], corpus_only=True),
+        critic=make_critic(model), replanner=make_replanner(model),
     )
 
 
@@ -308,6 +327,7 @@ def create_app(
             # An escalated Turn: the brief is judged (stored, never logged) against the Conversation.
             handoff=brief,
             history=history,
+            plan=result.get("plan"),
         )
         answer = verdicts.get("answer")
         # Only the `answer` Score flags; never a Mode change, never blocks the Merchant (ADR 0006).
@@ -468,11 +488,14 @@ def create_app(
             answer=result.get("answer", ""),
             mode="bot" if brief is None else "waiting_human",
             intent=intent,
-            agent=agent_for(intent, anonymous=user_id is None, escalated=brief is not None),
+            agent=agent_for_result(result, user_id),
             sources=result.get("sources", []),
             steps=result.get("steps", []),
             trace_id=trace_id,
             conversation_id=conversation_id,
+            intents=plan_intents(result.get("plan", [])),
+            plan=result.get("plan", []),
+            replanned=bool(result.get("replanned", False)),
         )
 
     def owner(caller: Annotated[Principal, Depends(principal)]) -> Principal:

@@ -13,14 +13,15 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import get_args
 
-from app.graph import LOGIN_STEP, Agent, Intent, agent_for
+from app.graph import CRITIC_NODE, LOGIN_STEP, REPLAN_NODE, SYNTHESIZER_NODE, Agent, Intent, agent_for_result, plan_type
 from app.redact import redact, redact_value
 from app.settings import MessageMode, Settings
 
 log = logging.getLogger("app.events")
 
 AGENTS = set(get_args(Agent))
-NOT_TOOLS = AGENTS | {LOGIN_STEP}
+# Agents and workflow nodes are not tools.
+NOT_TOOLS = AGENTS | {LOGIN_STEP, SYNTHESIZER_NODE, CRITIC_NODE, REPLAN_NODE}
 MESSAGE_LIMIT = 500
 ANONYMOUS = "anonymous"  # `user_ref` of a visitor without a token
 
@@ -89,15 +90,25 @@ def log_request(
 ) -> None:
     result = result or {}
     intent: Intent | None = result.get("intent")
+    plan = result.get("plan") or []
+    # Ids, agents and dependencies as they are; each sub-question (derived from the Message)
+    # under the same `LOG_MESSAGES` mode as the Message.
+    logged_plan = [
+        {"id": s["id"], "agent": s["agent"], "depends_on": s["depends_on"],
+         **privacy.text_fields(sub_question=s["sub_question"])}
+        for s in plan
+    ]
     emit(
         "request",
-        unredacted={"conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message)},
+        unredacted={
+            "conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message),
+            "plan": logged_plan, "plan_type": result.get("plan_type") or (plan_type(plan) if plan else None),
+            "replanned": bool(result.get("replanned", False)),
+        },
         trace_id=trace_id,
         user_ref=ANONYMOUS if user_id is None else privacy.user_ref(user_id),
         intent=intent,
-        agent=None if intent is None else agent_for(
-            intent, anonymous=user_id is None, escalated=user_id is not None and result.get("handoff") is not None
-        ),
+        agent=agent_for_result(result, user_id),
         tools=[s for s in result.get("steps", []) if s not in NOT_TOOLS],
         tokens=result.get("tokens", 0),
         latency_ms=latency_ms,

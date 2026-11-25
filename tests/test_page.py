@@ -61,6 +61,13 @@ def test_every_script_is_loaded_by_the_page():
         assert f'<script src="/static/{name}" defer></script>' in page, name
 
 
+def test_the_events_panel_shows_the_plan_type_and_replanned():
+    events = (STATIC_DIR / "events.js").read_text(encoding="utf-8")
+    key_fields = next(line for line in events.splitlines() if "const KEY_FIELDS" in line)
+
+    assert '"plan_type"' in key_fields and '"replanned"' in key_fields
+
+
 def test_page_works_without_demo_login():
     client = TestClient(make_app(demo_login=False))
 

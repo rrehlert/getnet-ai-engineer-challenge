@@ -39,6 +39,14 @@
      "facts": [["faça login"], ["log in"]]},
     {"message": "Quero falar com um atendente humano, por favor.", "user_id": "cliente1988", "intent": "human", "agent": "escalator"},
     {"message": "A customer opened a chargeback on my R$ 127 Visa sale from yesterday and I have the signed receipt. I want to dispute it and stop the debit from my account. Please do it.", "user_id": "cliente1988", "intent": "support", "agent": "escalator"},
-    {"message": "I want to talk to a human agent.", "user_id": null, "intent": "human", "agent": "router"}
+    {"message": "I want to talk to a human agent.", "user_id": null, "intent": "human", "agent": "router"},
+    {"message": "Why was my last sale declined and how do I fix it?", "user_id": "cliente1988", "intent": "support",
+     "intents_needed": ["support", "knowledge"],
+     "_comment": "Dependent: the decline (today, R$ 24,80, insufficient funds) comes from Support; the fix builds on it. The fixture hint: ask the customer for another card or Pix.",
+     "facts": [["insufficient funds", "saldo insuficiente"], {"brl": "24.80"}, ["another card", "other card", "different card", "outro cartão", "another payment method", "outra forma de pagamento"]]},
+    {"message": "Caixa 1 is offline: how do I set up Wi-Fi on that model?", "user_id": "cliente1988", "intent": "support",
+     "intents_needed": ["support", "knowledge"],
+     "_comment": "Dependent: Support finds Caixa 1 (POS Smart, offline, 2.4 GHz only); Knowledge gives the Corpus Wi-Fi steps (pick the network, enter the password).",
+     "facts": [["offline"], ["2.4 GHz", "2,4 GHz", "2.4GHz", "2,4GHz"], ["password", "senha"]]}
   ]
 }

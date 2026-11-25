@@ -14,9 +14,11 @@ class ScriptedModel(GenericFakeChatModel):
 
     bound: tuple = ()
     seen: list = []
+    tool_choices: list = []
 
     def bind_tools(self, tools, **kwargs):
         self.bound = tuple(t.name for t in tools)
+        self.tool_choices.append(kwargs.get("tool_choice"))
         return self
 
     def _generate(self, messages, *args, **kwargs):
@@ -37,7 +39,7 @@ def final(text):
 
 
 def scripted(*replies):
-    return ScriptedModel(messages=iter(replies), seen=[])
+    return ScriptedModel(messages=iter(replies), seen=[], tool_choices=[])
 
 
 class FakeIndex:
@@ -221,3 +223,79 @@ def test_prior_turns_reach_the_model_as_messages_before_the_current_message():
     ]
     assert update["answer"] == "Sim, a Smart aceita aproximação."
     assert update["evidence"] == []
+
+
+def both_tools():
+    return [make_search_corpus(FakeIndex(PIX_HITS), threshold=0.43), make_web_search(None, lambda q: [])]
+
+
+def test_a_corpus_only_agent_has_no_web_search_tool_nor_prompt_line():
+    # A dependent Knowledge Step (ADR 0007): account data must never reach the web.
+    model = scripted(final("ok"))
+
+    make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": "u"})
+
+    assert set(model.bound) == {"search_corpus", "escalate_to_human"}
+    system = model.seen[0][0]
+    assert "web_search" not in system.content
+    assert "search_corpus" in system.content
+
+
+def test_the_regular_agent_still_has_web_search():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "wifi", "user_id": "u"})
+
+    assert "web_search" in model.bound
+    assert "web_search" in model.seen[0][0].content
+
+
+def test_an_anonymous_corpus_only_agent_has_only_search_corpus():
+    model = scripted(final("ok"))
+
+    make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": None})
+
+    assert model.bound == ("search_corpus",)
+    assert "web_search" not in model.seen[0][0].content
+
+
+def test_a_corpus_only_agent_keeps_only_search_corpus_whatever_other_tools_are_called():
+    # An allowlist, not a denylist: a web tool under another name never reaches the corpus-only agent.
+    other_web = make_web_search(None, lambda q: [])
+    other_web.name = "internet_lookup"
+    model = scripted(final("ok"))
+
+    make_knowledge(model, [make_search_corpus(FakeIndex(PIX_HITS), threshold=0.43), other_web],
+                   today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": None})
+
+    assert model.bound == ("search_corpus",)
+
+
+def test_a_corpus_only_agent_must_search_the_corpus_on_its_first_call_then_chooses_freely():
+    # A dependent Step gets account findings; without a forced first search it answers from them
+    # alone and never reaches the Corpus (live check, ticket 07).
+    model = scripted(call("search_corpus", "recusada saldo insuficiente"), final("ok"))
+
+    out = make_knowledge(model, both_tools(), today=lambda: TODAY, corpus_only=True)(
+        {"message": "how do I fix it?", "user_id": "u"}
+    )
+
+    assert model.tool_choices == ["search_corpus", None]
+    assert out["answer"] == "ok"
+
+
+def test_the_regular_agent_is_never_forced_to_search():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "wifi", "user_id": "u"})
+
+    assert model.tool_choices == [None]
+
+
+def test_a_corpus_only_prompt_says_findings_are_account_facts_and_to_search_before_answering():
+    from app.knowledge import build_prompt
+
+    prompt = build_prompt(TODAY, corpus_only=True)
+
+    assert "findings" in prompt and "always search the Corpus" in prompt
+    assert "findings" not in build_prompt(TODAY)

@@ -91,6 +91,19 @@ def test_dataset_agents_match_the_graph():
     assert AGENTS == set(get_args(Agent))
 
 
+def test_plan_helpers_match_the_graph():
+    # scripts/scenarios.py runs without importing `app`, so it keeps its own copies.
+    from app.graph import plan_type, single_step_plan
+    from scripts.scenarios import plan_of, plan_type_of
+
+    assert plan_of({"intent": "support"}) == single_step_plan("support", "")
+    parallel = [{"id": 1, "agent": "support", "sub_question": "a", "depends_on": []},
+                {"id": 2, "agent": "knowledge", "sub_question": "b", "depends_on": []}]
+    dependent = [parallel[0], {**parallel[1], "depends_on": [1]}]
+    for plan in (single_step_plan("knowledge", "m"), parallel, dependent):
+        assert plan_type_of({"plan": plan}) == plan_type(plan)
+
+
 def test_dataset_starts_with_the_original_scenarios():
     scenarios = load_scenarios()
 
@@ -100,8 +113,24 @@ def test_dataset_starts_with_the_original_scenarios():
     assert all(not s.intents_needed for s in scenarios[:13])
 
 
+DEPENDENT_MESSAGES = {
+    "Why was my last sale declined and how do I fix it?",
+    "Caixa 1 is offline: how do I set up Wi-Fi on that model?",
+}
+
+
+def test_dataset_has_two_dependent_scenarios_needing_support_then_knowledge():
+    dependent = [s for s in load_scenarios() if s.message in DEPENDENT_MESSAGES]
+
+    assert len(dependent) == 2
+    for s in dependent:
+        assert s.user_id == "cliente1988" and s.intent == "support"
+        assert s.intents_needed == ["support", "knowledge"]
+        assert len(s.facts) >= 3
+
+
 def test_dataset_has_mixed_questions_with_two_or_more_intents():
-    mixed = [s for s in load_scenarios() if s.intents_needed]
+    mixed = [s for s in load_scenarios() if s.intents_needed and s.message not in DEPENDENT_MESSAGES]
 
     assert 3 <= len(mixed) <= 4
     assert all(len(set(s.intents_needed)) >= 2 for s in mixed)
@@ -134,13 +163,6 @@ def test_invalid_scenarios_are_rejected_naming_the_scenario(raw, needle, tmp_pat
     with pytest.raises(DatasetError, match=r"scenario 2") as exc:
         load_scenarios(path)
     assert needle in str(exc.value)
-
-
-def test_mixed_question_routed_to_any_needed_intent_passes_routing():
-    scenario = Scenario("Caixa 1 is offline, how do I set up Wi-Fi?", "cliente1988", "support", intents_needed=["support", "knowledge"])
-
-    assert check_reply({"intent": "knowledge", "answer": ""}, scenario).routing_ok is True
-    assert check_reply({"intent": "unsupported", "answer": ""}, scenario).routing_ok is False
 
 
 # Anonymous scenarios (`"user_id": null`): sent without a token
@@ -200,3 +222,64 @@ def test_dataset_has_takeover_scenarios():
     assert (False, "human", "escalator") in by_kind  # explicit request for a person
     assert (False, "support", "escalator") in by_kind  # specialist Escalation via tool
     assert (True, "human", "router") in by_kind  # anonymous: login reply
+
+
+# Plans (multi-intent orchestration): routing on the set of Plan agents
+
+
+def plan(*agents, depends=None):
+    return [
+        {"id": i, "agent": a, "sub_question": f"q{i}", "depends_on": (depends or {}).get(i, [])}
+        for i, a in enumerate(agents, 1)
+    ]
+
+
+MIXED = Scenario("Caixa 1 is offline: how do I set up Wi-Fi on that model?", "cliente1988", "support",
+                 intents_needed=["support", "knowledge"])
+SINGLE = Scenario("When will the money be deposited?", "cliente1988", "support")
+
+
+def test_mixed_scenario_routing_needs_every_needed_intent_in_the_plan():
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge")}, MIXED).routing_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support")}, MIXED).routing_ok is False
+
+
+def test_mixed_scenario_routing_accepts_a_superset_plan():
+    body = {"intent": "support", "plan": plan("support", "knowledge", "human")}
+
+    assert check_reply(body, MIXED).routing_ok is True
+
+
+def test_single_intent_scenario_routing_needs_exactly_the_expected_intent():
+    assert check_reply({"intent": "support", "plan": plan("support")}, SINGLE).routing_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge")}, SINGLE).routing_ok is False
+
+
+def test_body_without_a_plan_counts_as_a_one_step_plan_of_its_intent():
+    assert check_reply({"intent": "support"}, SINGLE).routing_ok is True
+    assert check_reply({"intent": "support"}, MIXED).routing_ok is False
+
+
+def test_plan_lines_show_plan_type_and_each_step():
+    from scripts.scenarios import plan_lines
+
+    body = {"intent": "support", "plan_type": "dependent", "replanned": True,
+            "plan": plan("support", "knowledge", depends={2: [1]})}
+
+    lines = plan_lines(body)
+
+    assert lines[0] == "plan: dependent · replanned"
+    assert lines[1] == "  [1] support: q1"
+    assert lines[2] == "  [2] knowledge: q2 (after 1)"
+
+
+def test_plan_lines_for_a_body_without_a_plan():
+    from scripts.scenarios import plan_lines
+
+    assert plan_lines({"intent": "knowledge"}) == ["plan: single", "  [1] knowledge"]
+
+
+def test_plan_ok_only_for_labelled_scenarios_when_agents_equal_intents_needed():
+    assert check_reply({"intent": "support", "plan": plan("knowledge", "support")}, MIXED).plan_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge", "human")}, MIXED).plan_ok is False
+    assert check_reply({"intent": "support", "plan": plan("support")}, SINGLE).plan_ok is None

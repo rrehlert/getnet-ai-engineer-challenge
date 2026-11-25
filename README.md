@@ -190,8 +190,10 @@ POST /chat {message, conversation_id?} + Authorization: Bearer <token>   (Mercha
 GET  /conversations, GET /conversations/{id}/turns?after=<turn id>        (Merchant token only: list and resume Conversations)
         │
         ▼
-  Router Agent ── one structured LLM call → Intent + (refusal reply)
+  Router Agent ── one structured LLM call → Plan: 1–3 Steps {id, agent, sub_question, depends_on}
+        │             (a Plan with 2+ Steps: see "Multi-step Plans" below)
         │
+        │  one-Step Plan, by its Intent:
         ├─ knowledge   → Knowledge Agent        → search_corpus (RAG) / web_search ─────────────┐
         ├─ support     → Customer Support Agent → get_settlement_schedule / get_terminal_status │
         │                                          / get_recent_transactions ───────────────────┤
@@ -202,7 +204,15 @@ GET  /conversations, GET /conversations/{id}/turns?after=<turn id>        (Merch
         └─ unsupported → END (the Router's own refusal, in the Message's language)
         │
         ▼
-{answer, mode, intent, agent, sources, steps, trace_id, conversation_id}
+{answer, mode, intent, intents, plan, replanned, agent, sources, steps, trace_id, conversation_id}
+
+Multi-step Plans (ADR 0007):
+  Router ─► Executor ─► Steps (Send, in parallel; a dependent Knowledge Step after its Support Step,
+            │           Corpus only) ─► Synthesizer (one reply)
+            │                             ├─ a Step escalated → Escalator (brief covers every Step) → END
+            │                             └─ Critic: every sub_question covered? ── yes → END
+            │                                    └─ gaps → Router replans once (gaps only) → Executor
+            │                                              → Synthesizer (says what is still missing) → END
 
 Mode waiting_human / human: the graph doesn't run; Messages are stored for the Operator (see Human takeover).
 ```
@@ -224,12 +234,22 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
   - `GET /conversations/{id}/turns?after=<turn id>` → `{conversation_id, mode, turns: [{id, role, content, intent, sources, created_at}]}`: Turns oldest first; with `after`, only Turns with a larger id (to poll for new ones; default `0` = all, negative → 422). Another Merchant's id and an unknown id are the same 404 (`conversation_not_found`) as `/chat`.
   - Both need a Merchant token: no token → 401 (`unauthorized`), invalid token → 401 (`invalid_token`), operator token → 403 (`forbidden`; Operators use the [Operator API](#human-takeover)). Timestamps are ISO 8601 UTC.
   - **History.** Before the graph runs, the last 10 Turns of the Conversation (role + text, oldest first) go into graph state as `history`; a new Conversation and an anonymous visitor have none. The Router and both specialists get them as chat messages before the current Message (`user` Turns as the human side, `assistant`/`operator` as the assistant side), so "My card machine is offline" then "It's the Smart one" is routed to Customer Support and answered in context. The Router prompt says to classify the latest Message in the light of the history. History is context only: no tool calls or Evidence are replayed, and account facts always come from fresh tool calls.
-- **Orchestration.** A LangGraph `StateGraph` (`app/graph.py`) with conditional edges on `state["intent"]`. `build_graph(route_fn, knowledge, support)` takes each agent as a plain callable, so tests inject fakes.
-- **Router Agent** (`app/router.py`). One `with_structured_output(Route, method="function_calling", include_raw=True)` call.
+- **Orchestration** ([ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)). A LangGraph `StateGraph` (`app/graph.py`); the Router Agent owns the workflow. `build_graph(...)` takes each agent and model node as a plain callable, so tests inject fakes.
+  - **One-Step Plan** (most Messages): conditional edges on the Step's Intent, the same path and cost as before Plans; no Synthesizer, no Critic.
+  - **Executor** (graph code, not a model): sends the ready Steps with LangGraph `Send`, in parallel, and joins their results. A Step with `depends_on` runs after its dependency, and gets that Step's answer (text only, never Evidence) as findings.
+  - **Dependent Step:** only Customer Support → Knowledge ("why was my sale declined and how do I fix it?", "Caixa 1 is offline: how do I set up Wi-Fi on that model?"). The dependent Knowledge Step has **only `search_corpus`** (an allowlist, no `web_search`, fails closed), so account data never leaves the system; its first model call is forced to search the Corpus.
+  - **Synthesizer** (`app/synthesizer.py`): one model call merges the Step answers into one reply in the Message's language. If a Step escalated, the Escalator runs next and its Handoff Brief covers every Step.
+  - **Critic** (`app/critic.py`): one model call checks each sub-question against the reply and returns the uncovered ones (login Steps excluded). Nothing uncovered → END.
+  - **Replan:** the Router Agent plans once more, for the gaps only (at most 3 Steps in total). After it the Synthesizer runs again and says plainly what is still missing; no second Critic. Worst case per Message: Router, Steps, Synthesizer, Critic, Router, Steps, Synthesizer.
+  - The Synthesizer and Critic are model nodes, not Agents: they choose no actions. On a model error they fall back (joined answers / covered) instead of failing the request.
+  - Anonymous visitor: a `support` Step becomes the login hint (once), the other Steps run.
+- **Router Agent** (`app/router.py`). One `with_structured_output(Plan, method="function_calling", include_raw=True)` call returns a Plan of 1–3 Steps, each with an Intent:
   - `support`: the Merchant's own account ("my" machine, "my" sales, deposits, declines).
   - `knowledge`: how Getnet products work, plus general facts such as weather and exchange rates.
-  - `unsupported`: off-topic, another Merchant's data, prompt injection, harmful.
-  - Output that can't be parsed falls back to `knowledge`.
+  - `human`: asks for a person (see Human takeover).
+  - `unsupported`: off-topic, another Merchant's data, prompt injection, harmful. `unsupported` and `human` are always a Plan's only Step.
+  - A Mixed question gets one Step per specialist part, each with a self-contained `sub_question`. The Plan is repaired, never rejected: more than 3 Steps → the first 3, an invalid `depends_on` → dropped (runs in parallel), output that can't be parsed or an empty Plan → one `knowledge` Step with the whole Message.
+  - `/chat` returns `intent` (the first Step's, as before), `intents` (every Step's), `plan` (the Steps) and `replanned`. `agent` is `router` for a synthesized multi-step reply.
 - **Knowledge Agent** (`app/knowledge.py`). A LangChain `create_agent` with `search_corpus` and `web_search` (Tavily, with DuckDuckGo as fallback), a tool-call limit of 4, and a dynamic prompt that includes today's date. It queries the Corpus in Portuguese and grounds every claim. **Sources come only from tool artifacts**, never from text the model writes.
 - **Customer Support Agent** (`app/support.py`). A `create_agent` over `data/merchants.json` (mock merchants: see [Demo client](#demo-client)). Dates in the data are relative to today, so "yesterday" always has data.
   - `user_id` reaches the tools through `ToolRuntime` context and is never a tool argument.
@@ -251,8 +271,8 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
   - Provider errors or rate limits, from any provider, after retries → 503 `{error:{code,message}, trace_id}`.
   - Unexpected errors → 500 with a generic message.
   - Unsupported Messages and unknown users are normal 200 responses.
-- **Observability** (`app/observability.py`, `app/judge.py`, `app/redact.py`). One JSON log line per request: `time, level, event, trace_id, conversation_id, user_ref, message, intent, agent, tools, tokens, latency_ms, outcome` (`message_length` instead of `message` when `LOG_MESSAGES=none`). All log output is redacted (see [Privacy](#privacy)). When `JUDGE_ENABLED`, three background LLM judges each write one `event:"judge"` line with a 0–1 Judge Score, at WARNING level below 0.7:
-  - `route`: was the Intent right?
+- **Observability** (`app/observability.py`, `app/judge.py`, `app/redact.py`). One JSON log line per request: `time, level, event, trace_id, conversation_id, user_ref, message, intent, agent, tools, tokens, latency_ms, outcome, plan, plan_type, replanned` (`plan_type` is `single`, `parallel` or `dependent`; each Step's `sub_question` follows `LOG_MESSAGES` like the Message) (`message_length` instead of `message` when `LOG_MESSAGES=none`). All log output is redacted (see [Privacy](#privacy)). When `JUDGE_ENABLED`, three background LLM judges each write one `event:"judge"` line with a 0–1 Judge Score, at WARNING level below 0.7:
+  - `route`: was the Plan right (right agents, sensible split, a dependency where one is needed)?
   - `answer`: is every claim in the reply supported by the **Evidence**, and does it answer the Message? Evidence is the tool output the specialist Agent actually saw (`search_corpus`/`web_search` results, including Chunks below the threshold, or the account tool data), capped at 6,000 characters with a truncation marker. It stays in graph state and is not returned by `/chat`.
   - `coverage`: which Intents did the Message need (`intents_needed`), and did the reply cover every part (`fully_answered`, `missing`)? It scores 1 when fully answered. A Message that needs more than one Intent is a **Mixed question**.
 
@@ -260,9 +280,10 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
 
 ## Design choices
 
-- **Router is one structured call, not an agent.** Routing is a classification, so a single function-calling call with a `Route` schema is cheaper, faster and easier to test than a tool loop. The intent policy lives in one place, `INTENT_POLICY`, and the route Judge reuses it, so the Router and its Judge always score against the same rules.
+- **The Router Agent plans in one structured call.** Splitting a Message into Steps is a planning decision made once, so a single function-calling call with a `Plan` schema is cheaper, faster and easier to test than a tool loop. The intent policy lives in one place, `INTENT_POLICY`, and the route Judge reuses it, so the Router and its Judge always score against the same rules.
 - **Specialists are tool-calling agents.** Knowledge and Support need to choose and chain tools (search, retry, fall back to the web; or settlements plus terminal status). `create_agent` gives them that loop, with a hard tool-call limit so a looping model cannot run up cost.
-- **LangGraph for the orchestration.** The workflow is an explicit graph with conditional edges, which makes it easy to see, test with fake nodes, and extend. A fourth agent such as human escalation would be one more node and edge.
+- **LangGraph for the orchestration.** The workflow is an explicit graph with conditional edges, which makes it easy to see, test with fake nodes, and extend (the Escalator was one more node and edge).
+- **A planned graph with one bounded Replan, not a supervisor loop** ([ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)). A supervisor (a ReAct agent calling the specialists as tools) lets the model decide how many calls a request makes: no fixed cost or latency bound, it can loop, and it is hard to test with fakes. Our questions have 2–3 parts, which a Plan of at most 3 Steps and one Replan cover with a known worst case. Also rejected: a multi-label Router (picks specialists but doesn't split the Message or pass results between them) and one agent with all tools (removes the boundary between account tools and the web).
 - **Agents are injected callables.** `build_graph(route_fn, knowledge, support)` keeps orchestration separate from the LLM, so every branch can be tested without a model.
 - **Provider-agnostic LLM** ([ADR 0001](docs/adr/0001-provider-agnostic-llm-via-env.md)). Changing the model or provider takes only env vars.
 - **Committed corpus** ([ADR 0002](docs/adr/0002-corpus-committed-as-markdown.md)). Builds are reproducible and offline, and the corpus can be reviewed in diffs. There is no scraping at startup.
@@ -271,10 +292,10 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
 
 ## How LLM tool calling is used
 
-- **Router:** `with_structured_output(..., method="function_calling")`. The schema is the tool, so the Intent is always one of the three allowed values.
+- **Router:** `with_structured_output(..., method="function_calling")`. The `Plan` schema is the tool, so every Step's agent is one of the allowed Intents. The Replan, Synthesizer and Critic also use structured output.
 - **Knowledge Agent:** `search_corpus` and `web_search` tools. They return `(content, artifact)`, so the model reads the text while the code keeps the structured Sources.
 - **Customer Support Agent:** 3 tools: `get_settlement_schedule`, `get_terminal_status` and `get_recent_transactions`. `user_id` is injected through `ToolRuntime` context, not passed as a tool argument, so the model cannot be talked into reading another Merchant's account.
-- **Middleware:** `ToolCallLimitMiddleware` caps tool calls, and `dynamic_prompt` adds today's date and the Merchant context to the prompt.
+- **Middleware:** `ToolCallLimitMiddleware` caps tool calls, `dynamic_prompt` adds today's date and the Merchant context to the prompt, and in a dependent Knowledge Step a `wrap_model_call` middleware forces `tool_choice=search_corpus` on the first call.
 - **Judges:** structured output (`Verdict`: score + reason; `Coverage` adds `intents_needed`, `fully_answered`, `missing`). The tool outputs are also kept as Evidence for the `answer` Judge.
 
 ## Guardrails and reliability
@@ -417,6 +438,14 @@ curl -s localhost:8000/chat -H 'content-type: application/json' -H "authorizatio
 curl -s localhost:8000/chat -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
   -d '{"message": "Minha maquininha não conecta na internet, o que faço?"}'
 
+# Mixed question: a parallel Plan (support + knowledge), one synthesized reply; see "plan", "intents", "replanned"
+curl -s localhost:8000/chat -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -d '{"message": "Why was a sale on my machine declined today? And what is a chargeback?"}'
+
+# Dependent Plan: Support looks up the terminal, then Knowledge (Corpus only) answers for that model
+curl -s localhost:8000/chat -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
+  -d '{"message": "Caixa 1 is offline: how do I set up Wi-Fi on that model?"}'
+
 # Follow-up in the same Conversation: pass back the conversation_id from the previous reply
 CID=$(curl -s localhost:8000/chat -H 'content-type: application/json' -H "authorization: Bearer $TOKEN" \
   -d '{"message": "My card machine is offline"}' | jq -r .conversation_id)
@@ -539,7 +568,9 @@ uv run python -m scripts.eval --retrieval-only   # only recall@4 against the ind
 - **Per scenario:** routing pass rate, fact pass rate (the same checks as `scripts/scenarios.py`), mean and min Judge Score per Judge Type, coverage fields (`fully_answered` rate, `intents_needed`, `missing`), tokens.
 - **Per expected Intent and overall:** the same rates and Judge Scores, plus errors and missing verdicts.
 - **Mixed questions:** the mixed-question rate (share of judged runs where the `coverage` Judge listed ≥2 needed Intents) and the incomplete rate (share of those not fully answered). The coverage Judge's agreement with the 4 labelled Mixed scenarios is reported as a sanity check.
-- **Multi-intent Router threshold** (agreed before measuring): mixed-question rate **≥10%** and incomplete rate **≥50%** → "build multi-intent Router", otherwise "not justified". Today the Router picks one Intent per Message.
+- **Multi-intent Router threshold** (agreed before measuring): mixed-question rate **≥10%** and incomplete rate **≥50%** → "build multi-intent Router", otherwise "not justified". The baseline met it; Plans are the answer (below), so a run now prints "not justified" when Plans keep the incomplete rate low.
+- **Plans:** plan accuracy (the Plan's set of agents equals the labelled `intents_needed`, on the 6 labelled scenarios), and coverage, facts, tokens and latency p50/p90 **by plan type** (`single`, `parallel`, `dependent`). Routing: a Mixed scenario passes when the Plan's agents include every needed Intent; a single-intent one needs exactly its Intent.
+- **Success thresholds** (fixed before the orchestration run, printed PASS/FAIL): Mixed incomplete ≤40%; single-Step facts ≥ baseline −5pp and routing 100%; plan accuracy ≥90%.
 - **Retrieval recall@4:** on [`evals/retrieval.json`](evals/retrieval.json), 14 labelled Portuguese Knowledge questions with their expected Corpus URLs. A question hits when an expected URL is among the pages of the top 4 Chunks, computed against the index directly (no model). Misses are listed with the URLs that came back, to tell a Corpus gap from a ranking problem.
 - **Tokens:** total and per Intent, so the cost of a run is visible. A full run is 19 scenarios × 3 runs × (graph + 3 Judges); with 17 scenarios it was about 160k tokens.
 
@@ -562,6 +593,24 @@ Judge columns are mean Judge Scores.
 - recall@4 12/14 = 86%. Misses: the Pix app-enablement page (another Pix page ranked above it) and `/duvidas/taxas/` (not in the top 4).
 - Tokens: 160,120.
 - The `answer` Judge looks harsh (0.0 on some replies whose facts pass) and gives honest "not found" replies full marks. Its reasons often penalise omissions, which is the `coverage` Judge's job. See the diary for the per-scenario notes.
+
+**Orchestration run** (`16fb291`, same models, 3 runs × 24 scenarios = 72 runs, 0 errors; vs the baseline above):
+
+| Threshold | Result | Target | |
+|---|---|---|---|
+| Mixed incomplete | 6/15 = 40% (baseline 92%) | ≤40% | PASS |
+| Single-Step facts | 81% (baseline 81%) | ≥ baseline −5pp | PASS |
+| Single-Step routing | 100% | 100% | PASS |
+| Plan accuracy | 18/18 = 100% | ≥90% | PASS |
+
+| Plan type | Runs | Coverage | Facts | Tokens/run | p50 | p90 |
+|---|---|---|---|---|---|---|
+| single | 54 | 0.88 | 81% | 3,914 | 4.5s | 11.5s |
+| parallel | 7 | 0.81 | 100% | 7,681 | 10.0s | 14.8s |
+| dependent | 11 | 0.87 | 55% | 9,608 | 17.2s | 28.1s |
+
+- Overall facts 78% (−4pp: support −9pp from the two new dependent scenarios, knowledge +8pp); `answer` 0.55 (+0.11), `coverage` 0.88 (+0.06). Tokens 370,828.
+- A multi-step reply costs about 2–2.5× the tokens of a single one; a dependent one is serial and the slowest. Details, live-check traces and the weak spots: [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md).
 
 ## Running the tests
 
@@ -702,7 +751,13 @@ The README (`11`, `12`) and the video came after the timebox.
 - **`steps`:** it counts tool calls that the limit blocked.
 - ~~**Answer Judge vs. web search:** the Judge sees only the answer and the Source URLs/titles, not what the tools returned, and runs on the same model that wrote the reply.~~ **Fixed** in the improvement run: the `answer` Judge now rates the reply against the Evidence (capped tool output), and `JUDGE_MODEL` defaults to a different model family. Remaining: the Judges are not calibrated against human labels.
 - ~~**Semantic quality:** Judge Scores existed only as single log lines, with no aggregate, baseline or repeated runs.~~ **Closed** in the improvement run by the [eval runner](#eval-runner): aggregate Judge Scores per Intent, a committed baseline with deltas, the `coverage` Judge and recall@4.
-- **Multi-intent Router:** the baseline meets the agreed threshold (24% Mixed questions, 92% of them incomplete), so a Router that can hand one Message to both specialists is justified but not built yet.
+- ~~**Multi-intent Router:** justified but not built.~~ **Built** as Plans ([orchestration](#overview), [ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)): Mixed incomplete 92% → 40%. Remaining:
+  - The Router over-uses `depends_on`: Mixed questions that could run in parallel ("why is Caixa 1 offline, and how do I set up Wi-Fi?", deposits + receivables advance) often get a dependent Plan, so they run serially (slower) and the route Judge scores them low. Plan accuracy compares agent sets only, so it doesn't see this.
+  - Dependent replies drop facts: the Synthesizer sometimes leaves out account details from Support ("offline", "2.4 GHz") or the fix hint ("another card"); dependent facts 55%.
+  - Occasionally (1 in 5 live) a Message with an action request plus a product question ("dispute this chargeback for me, and how does Pix work?") is planned as `unsupported`, dropping the product part.
+  - On an escalated Step the Synthesizer writes "I couldn't find…" before the transfer message.
+  - The Synthesizer, Critic and Replan fall back on model errors instead of returning 503, so a provider outage there degrades the reply silently (logged).
+  - Only Support → Knowledge dependencies; at most 3 Steps and one Replan.
 - **Chroma:** old hash-named collections are never pruned.
 - **Personal data outside the logs:** card numbers are masked only when stored, so the model provider still receives the Message as typed on that Turn; other personal data is stored in clear (needed by the handling Operator) until the retention purge; Conversations stored before card masking keep their raw text.
 - **Lint:** ruff isn't a project dependency (run it with `uvx ruff check`), and with its default rules the code has 28 findings, all already on `main` before the human takeover.

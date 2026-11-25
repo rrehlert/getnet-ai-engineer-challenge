@@ -12,8 +12,10 @@ from typing import Any
 from langchain.agents import create_agent
 from langchain.agents.middleware import (
     ModelRequest,
+    ModelResponse,
     ToolCallLimitMiddleware,
     dynamic_prompt,
+    wrap_model_call,
 )
 from langchain.tools import BaseTool, tool
 from langchain_core.language_models import BaseChatModel
@@ -38,8 +40,11 @@ KNOWLEDGE_TOOL_CALL_LIMIT = 4
 KNOWLEDGE_RECURSION_LIMIT = 4 * (KNOWLEDGE_TOOL_CALL_LIMIT + 4)
 
 
+SEARCH_CORPUS = "search_corpus"
+
+
 def make_search_corpus(index: Index, threshold: float) -> BaseTool:
-    @tool(response_format="content_and_artifact")
+    @tool(SEARCH_CORPUS, response_format="content_and_artifact")
     def search_corpus(query: str) -> tuple[str, list[Source]]:
         """Search Getnet's public pages (products, fees, Pix, card machines, receivables
         anticipation, FAQs). The pages are in Portuguese: write the query in Portuguese."""
@@ -118,11 +123,7 @@ Today is {today} ({weekday}).
 Tools:
 - search_corpus: Getnet's public pages (products, card machines, Pix, fees, receivables
   anticipation, FAQs). The pages are in Portuguese, so ALWAYS write the query in
-  Portuguese, even when the Message is in another language.
-- web_search: general facts that are not about Getnet, such as weather, exchange
-  rates or news.
-  Merchants are in Brazil: exchange rates are against the Brazilian real (BRL) unless
-  the Message names another currency.
+  Portuguese, even when the Message is in another language.{web_tool}
 
 Rules:
 - Ground every claim in what the tools returned. Never invent fees, rates, prices,
@@ -143,19 +144,57 @@ PROMPT = _BASE_PROMPT.replace(
 ) + "\n\n" + ESCALATION_RULE
 ANONYMOUS_PROMPT = _BASE_PROMPT.replace("{cant_resolve}", "")
 
+WEB_SEARCH = "web_search"
+_WEB_TOOL_LINE = """
+- web_search: general facts that are not about Getnet, such as weather, exchange
+  rates or news.
+  Merchants are in Brazil: exchange rates are against the Brazilian real (BRL) unless
+  the Message names another currency."""
 
-def build_prompt(today: date, anonymous: bool = False) -> str:
+
+_FINDINGS_RULE = """
+
+The Message carries findings from an earlier Step: the Merchant's account facts, not
+product knowledge. Use them to choose what to search, always search the Corpus before
+answering, and don't repeat the findings: answer only the how-to part."""
+
+
+def build_prompt(today: date, anonymous: bool = False, corpus_only: bool = False) -> str:
     prompt = ANONYMOUS_PROMPT if anonymous else PROMPT
-    return prompt.format(today=today.isoformat(), weekday=today.strftime("%A"))
+    prompt = prompt.format(
+        today=today.isoformat(), weekday=today.strftime("%A"), web_tool="" if corpus_only else _WEB_TOOL_LINE
+    )
+    return prompt + _FINDINGS_RULE if corpus_only else prompt
 
 
-def make_knowledge(model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today) -> Node:
+@wrap_model_call
+def search_corpus_first(request: ModelRequest, handler: Callable[[ModelRequest], ModelResponse]) -> ModelResponse:
+    """Forces `search_corpus` on a corpus-only agent's first call (no tool result yet): with
+    account findings in hand the model otherwise answers without the Corpus."""
+    if not any(isinstance(m, ToolMessage) for m in request.messages):
+        request = request.override(tool_choice=SEARCH_CORPUS)
+    return handler(request)
+
+
+def make_knowledge(
+    model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today, corpus_only: bool = False
+) -> Node:
+    """The Knowledge Agent node. `corpus_only` (a dependent Knowledge Step, ADR 0007) keeps only
+    `search_corpus` (an allowlist: any other tool is dropped) and drops the web prompt line, so
+    findings from account data never reach the web, and forces a Corpus search on the first
+    call (`search_corpus_first`). `escalate_to_human` comes from the escalation middleware,
+    as for the regular agent."""
+    if corpus_only:
+        tools = [t for t in tools if t.name == SEARCH_CORPUS]
+
     def agent(anonymous: bool):
         @dynamic_prompt
         def knowledge_prompt(request: ModelRequest) -> str:
-            return build_prompt(today(), anonymous)
+            return build_prompt(today(), anonymous, corpus_only)
 
         middleware: list = [knowledge_prompt, ToolCallLimitMiddleware(run_limit=KNOWLEDGE_TOOL_CALL_LIMIT)]
+        if corpus_only:
+            middleware.append(search_corpus_first)
         if not anonymous:
             # Last: its after_model hook runs first, so an escalation is never refused by the limit.
             middleware.append(stop_on_escalation)

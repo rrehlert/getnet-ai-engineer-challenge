@@ -8,10 +8,12 @@
 
 **Blocked by:** 01, 02, 03, 04, 05, 06
 
-**Status:** ready-for-human
+**Status:** done
 
-- [ ] Live check notes with trace ids in the diary
-- [ ] Eval results saved; thresholds reported pass/fail as they came out
-- [ ] README updated and `ORCHESTRATION_RUN_DIARY.md` filled in: live check, eval by plan type vs thresholds (off the clock)
+- [x] Live check notes with trace ids in the diary
+- [x] Eval results saved; thresholds reported pass/fail as they came out
+- [x] README updated and `ORCHESTRATION_RUN_DIARY.md` filled in: live check, eval by plan type vs thresholds (off the clock)
 
 ## Comments
+
+Live check 18:27–18:48 on a throwaway stack (port 8001): 2 Plan problems found and fixed (`addaf4d`: dependent Plan for a how-to about the Merchant's own terminal; dependent Knowledge forced to search the Corpus first), one fact widened after the run (`16fb291`). Escalation across Steps 4/5 by hand, anonymous Mixed question OK. Eval 72 runs, all 4 thresholds pass (Mixed incomplete 92% → 40%, single-Step facts 81%, routing 100%, plan accuracy 100%); the human accepted without re-tuning. Notes and traces: `ORCHESTRATION_RUN_DIARY.md`; README updated.

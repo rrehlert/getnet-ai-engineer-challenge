@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
 import subprocess
@@ -24,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.graph import agent_for
+from app.graph import agent_for_result
 from app.judge import JUDGES, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
@@ -35,7 +36,7 @@ from scripts.retrieval import (
     load_retrieval,
     recall_at_k,
 )
-from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios
+from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios, plan_of, plan_type_of
 
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
@@ -50,7 +51,8 @@ BUILD_ROUTER = "build multi-intent Router"
 NOT_JUSTIFIED = "not justified"
 
 # A run record (JSON-ready dict): scenario (id), index, run, message, expected_intent,
-# intents_needed (dataset label), intent, agent, answer, routing_ok, facts_ok, missing_facts,
+# intents_needed (dataset label), intent, agent, answer, plan (Steps), plan_type (single|parallel|dependent,
+# None for a failed run), replanned, routing_ok, facts_ok, missing_facts, plan_ok (None: not labelled),
 # verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed).
 Record = dict
 
@@ -136,6 +138,122 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
     return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
 
 
+def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
+    """Labelled scenarios only: runs whose set of Plan agents == `intents_needed` (a failed run is wrong)."""
+    scenarios = {}
+    for sid, records in by_scenario.items():
+        if not records[0]["intents_needed"]:
+            continue
+        correct = sum(r.get("plan_ok") is True for r in records)
+        scenarios[sid] = {"runs": len(records), "correct": correct, "rate": _rate(correct, len(records))}
+    runs = sum(s["runs"] for s in scenarios.values())
+    correct = sum(s["correct"] for s in scenarios.values())
+    return {"scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs)}
+
+
+def _percentile(values: list[float], p: float) -> float | None:
+    """Nearest-rank percentile; None for no values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(p * len(ordered)) - 1)]
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def _fact_rate(records: list[Record]) -> float | None:
+    facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
+    return _rate(sum(facts), len(facts)) if facts else None
+
+
+def plan_type_of_record(record: Record) -> str | None:
+    """A failed run has none; a record from before Plans (older baseline) is `single`."""
+    if record["error"] is not None:
+        return None
+    return record.get("plan_type") or "single"
+
+
+def by_plan_type(records: list[Record]) -> dict:
+    """Per plan type (answered runs only): runs, coverage Score mean, fact pass rate, tokens mean, latency p50/p90."""
+    groups: dict[str, list[Record]] = defaultdict(list)
+    for r in records:
+        plan_type = plan_type_of_record(r)
+        if plan_type is not None:
+            groups[plan_type].append(r)
+    stats = {}
+    for plan_type, rs in groups.items():
+        latencies = [r["latency_ms"] for r in rs if r.get("latency_ms") is not None]
+        stats[plan_type] = {
+            "runs": len(rs),
+            "coverage_mean": _mean([c["score"] for c in _coverage(rs)]),
+            "fact_pass_rate": _fact_rate(rs),
+            "tokens_mean": _mean([r["tokens"] for r in rs]),
+            "latency_p50": _percentile(latencies, 0.5),
+            "latency_p90": _percentile(latencies, 0.9),
+        }
+    return stats
+
+
+# Success thresholds for multi-intent orchestration, fixed before the re-run (spec): don't tune.
+PLAN_TYPES = ("single", "parallel", "dependent")
+MIXED_INCOMPLETE_MAX = 0.40
+SINGLE_STEP_FACTS_MAX_DROP = 0.05
+SINGLE_STEP_ROUTING_MIN = 1.0
+PLAN_ACCURACY_MIN = 0.90
+
+
+def _single_step_runs(records: list[Record]) -> list[Record]:
+    """Runs of single-intent scenarios (no labelled `intents_needed`)."""
+    return [r for r in records if not r["intents_needed"]]
+
+
+def _plan_accuracy_of(results: dict) -> dict:
+    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)."""
+    if "plan_accuracy" in results:
+        return results["plan_accuracy"]
+    by_scenario: dict[str, list[Record]] = defaultdict(list)
+    for r in results.get("runs", []):
+        by_scenario[r["scenario"]].append(r)
+    return plan_accuracy(by_scenario)
+
+
+def _check(name: str, value: float | None, target: str, passed: bool | None, **extra) -> dict:
+    return {"name": name, "value": value, "target": target, "passed": passed, **extra}
+
+
+def success_checks(results: dict, baseline: dict | None) -> list[dict]:
+    """The pre-agreed success thresholds, each with its value and pass/fail (None: can't tell).
+
+    Single-Step facts compare only scenarios present in both the run and the baseline.
+    """
+    mixed = results["mixed"]
+    incomplete = mixed["incomplete_rate"] if mixed["mixed"] else None
+    single = _single_step_runs(results["runs"])
+    routing = _rate(sum(r["routing_ok"] for r in single), len(single)) if single else None
+    facts = base_facts = None
+    if baseline is not None:
+        base_single = _single_step_runs(baseline.get("runs", []))
+        shared = {r["scenario"] for r in single} & {r["scenario"] for r in base_single}
+        facts = _fact_rate([r for r in single if r["scenario"] in shared])
+        base_facts = _fact_rate([r for r in base_single if r["scenario"] in shared])
+    facts_passed = None
+    if facts is not None and base_facts is not None:
+        facts_passed = facts - base_facts >= -SINGLE_STEP_FACTS_MAX_DROP - 1e-9  # exactly -5pp passes
+    accuracy = _plan_accuracy_of(results)
+    return [
+        _check("mixed incomplete", incomplete, f"≤{MIXED_INCOMPLETE_MAX:.0%}",
+               None if incomplete is None else incomplete <= MIXED_INCOMPLETE_MAX),
+        _check("single-Step facts", facts, f"≥ baseline -{SINGLE_STEP_FACTS_MAX_DROP * 100:.0f}pp", facts_passed,
+               baseline=base_facts),
+        _check("single-Step routing", routing, f"≥{SINGLE_STEP_ROUTING_MIN:.0%}",
+               None if routing is None else routing >= SINGLE_STEP_ROUTING_MIN),
+        _check("plan accuracy", accuracy["rate"] if accuracy["runs"] else None, f"≥{PLAN_ACCURACY_MIN:.0%}",
+               accuracy["rate"] >= PLAN_ACCURACY_MIN if accuracy["runs"] else None),
+    ]
+
+
 def _scenario_summary(records: list[Record]) -> dict:
     first = records[0]
     coverage = _coverage(records)
@@ -164,6 +282,8 @@ def aggregate(records: list[Record]) -> dict:
         "overall": summarize(records),
         "mixed": mixed_stats(records),
         "labelled_mixed": _labelled_mixed(by_scenario),
+        "plan_accuracy": plan_accuracy(by_scenario),
+        "by_plan_type": by_plan_type(records),
     }
 
 
@@ -201,6 +321,9 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
         "intent": None,
         "agent": None,
         "answer": None,
+        "plan": None,
+        "plan_type": None,  # None: the run failed before a Plan
+        "replanned": False,
         "verdicts": {},
         "tokens": 0,
         "error": None,
@@ -215,14 +338,18 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
     record["latency_ms"] = round((time.perf_counter() - started) * 1000)
     if record["error"] is None:
         # As `/chat` reports it: the Escalator for an escalated Turn, the Router for refusals/login.
-        result["agent"] = agent_for(
-            result["intent"], anonymous=scenario.user_id is None, escalated=result.get("handoff") is not None
-        )
+        result["agent"] = agent_for_result(result, scenario.user_id)
     check = check_reply(result, scenario)
-    record.update(routing_ok=check.routing_ok, facts_ok=check.facts_ok, missing_facts=check.missing_facts)
+    record.update(
+        routing_ok=check.routing_ok, facts_ok=check.facts_ok, missing_facts=check.missing_facts, plan_ok=check.plan_ok
+    )
     if record["error"] is None:
         intent, answer = result["intent"], result.get("answer", "")
         record.update(intent=intent, agent=result["agent"], answer=answer, tokens=result.get("tokens", 0))
+        # A result without a Plan (single-intent graph) is one Step of its Intent.
+        record.update(
+            plan=plan_of(result), plan_type=plan_type_of(result), replanned=bool(result.get("replanned", False))
+        )
         verdicts = run_judges(
             judge_model,
             privacy=privacy,
@@ -234,6 +361,7 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
             evidence=result.get("evidence", []),
             user_id=scenario.user_id,
             handoff=result.get("handoff"),
+            plan=record["plan"],
         )
         record["verdicts"] = {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
     return record
@@ -341,6 +469,50 @@ def _summary_row(name: str, stats: dict) -> str:
     )
 
 
+def _ms(value: float | None) -> str:
+    return "-" if value is None else f"{value:.0f}ms"
+
+
+def _num(value: float | None, fmt: str) -> str:
+    return "-" if value is None else format(value, fmt)
+
+
+def _plan_accuracy_lines(results: dict) -> list[str]:
+    accuracy = _plan_accuracy_of(results)
+    lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {_pct(accuracy['rate'])}"
+             f" (labelled scenarios, threshold ≥{PLAN_ACCURACY_MIN:.0%})"]
+    for sid, s in accuracy["scenarios"].items():
+        message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
+        lines.append(f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}  {message}")
+    return lines
+
+
+def _ordered_plan_types(plan_types) -> list[str]:
+    return [t for t in PLAN_TYPES if t in plan_types] + sorted(set(plan_types) - set(PLAN_TYPES))
+
+
+def _plan_type_lines(results: dict) -> list[str]:
+    by_type = _plan_types(results)
+    lines = ["by plan type"]
+    for plan_type in _ordered_plan_types(by_type):
+        s = by_type[plan_type]
+        lines.append(
+            f"{plan_type:<12} runs {s['runs']:>3}  coverage {_num(s['coverage_mean'], '.2f')}"
+            f"  facts {_pct(s['fact_pass_rate']):>4}  tokens {_num(s['tokens_mean'], '.0f')}"
+            f"  p50 {_ms(s['latency_p50'])}  p90 {_ms(s['latency_p90'])}"
+        )
+    return lines
+
+
+def format_success_checks(checks: list[dict]) -> str:
+    mark = {True: "PASS", False: "FAIL", None: "n/a"}
+    lines = ["success thresholds"]
+    for c in checks:
+        baseline = f" (baseline {_pct(c['baseline'])})" if "baseline" in c else ""
+        lines.append(f"  {mark[c['passed']]:<4} {c['name']:<20} {_pct(c['value']):>4}{baseline}  target {c['target']}")
+    return "\n".join(lines)
+
+
 def format_summary(results: dict) -> str:
     """Per-Intent table, overall, Mixed/incomplete rates vs threshold, token total."""
     mixed, labelled = results["mixed"], results["labelled_mixed"]
@@ -358,6 +530,10 @@ def format_summary(results: dict) -> str:
         f" (threshold ≥{INCOMPLETE_RATE_THRESHOLD:.0%})",
         f"multi-intent Router: {mixed['decision']}",
         f"labelled Mixed scenarios: coverage Judge agreed {labelled['agreed']}/{labelled['judged']}",
+        "",
+        *_plan_accuracy_lines(results),
+        "",
+        *_plan_type_lines(results),
         "",
         f"tokens {results['tokens']['total']}",
     ]
@@ -399,6 +575,24 @@ def _tokens_per_run(results: dict) -> float:
     return _rate(results["tokens"]["total"], results["overall"]["runs"])
 
 
+PLAN_TYPE_FIELDS = ("coverage_mean", "fact_pass_rate", "tokens_mean", "latency_p50", "latency_p90")
+
+
+def _plan_types(results: dict) -> dict:
+    """The plan-type breakdown; recomputed from the runs for a results file from before Plans."""
+    return results.get("by_plan_type") or by_plan_type(results.get("runs", []))
+
+
+def _plan_type_delta_row(name: str, delta: dict) -> str:
+    if "only_in" in delta:
+        return f"{name:<12} only in {delta['only_in']}"
+    return (
+        f"{name:<12} coverage {_signed(delta['coverage_mean'], '+.2f')}  facts {_points(delta['fact_pass_rate'])}"
+        f"  tokens {_signed(delta['tokens_mean'], '+.0f')}"
+        f"  p50 {_signed(delta['latency_p50'], '+.0f')}ms  p90 {_signed(delta['latency_p90'], '+.0f')}ms"
+    )
+
+
 def compare(results: dict, baseline: dict) -> dict:
     """Deltas (run minus baseline) per expected Intent, overall, Mixed/incomplete rates and tokens per run.
 
@@ -412,8 +606,17 @@ def compare(results: dict, baseline: dict) -> dict:
         else:
             per_intent[intent] = _stats_delta(current, base)
     current_mixed, base_mixed = _mixed_rates(results["mixed"]), _mixed_rates(baseline["mixed"])
+    current_types, base_types = _plan_types(results), _plan_types(baseline)
+    plan_types: dict[str, dict] = {}
+    for plan_type in current_types.keys() | base_types.keys():
+        current, base = current_types.get(plan_type), base_types.get(plan_type)
+        if current is None or base is None:
+            plan_types[plan_type] = {"only_in": "run" if base is None else "baseline"}
+        else:
+            plan_types[plan_type] = {field: _delta(current[field], base[field]) for field in PLAN_TYPE_FIELDS}
     return {
         "per_intent": per_intent,
+        "by_plan_type": plan_types,
         "overall": _stats_delta(results["overall"], baseline["overall"]),
         "mixed": {rate: _delta(current_mixed[rate], base_mixed[rate]) for rate in current_mixed},
         # Per run: totals scale with EVAL_RUNS, which may differ from the baseline's.
@@ -465,7 +668,10 @@ def format_comparison(results: dict, baseline: dict | None) -> str:
         f"Mixed questions {_points(deltas['mixed']['mixed_rate'])}"
         f"  incomplete {_points(deltas['mixed']['incomplete_rate'])}",
         f"tokens/run {_signed(deltas['tokens_per_run'], '+.0f')}",
+        "",
+        "by plan type (run minus baseline; a baseline from before Plans is all single)",
     ]
+    lines += [_plan_type_delta_row(t, deltas["by_plan_type"][t]) for t in _ordered_plan_types(deltas["by_plan_type"])]
     return "\n".join(lines)
 
 
@@ -475,6 +681,8 @@ def report(results_path: Path, *, baseline_path: Path = BASELINE, save_baseline:
     results = json.loads(raw)
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else None
     text = format_summary(results) + "\n\n" + format_comparison(results, baseline)
+    if "runs" in results:
+        text += "\n\n" + format_success_checks(success_checks(results, baseline))
     if save_baseline:
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(raw, encoding="utf-8")

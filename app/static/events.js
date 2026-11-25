@@ -5,7 +5,7 @@
 
 (() => {
   // Shown inline when present, in this order; the full event is in the expandable JSON.
-  const KEY_FIELDS = ["intent", "agent", "tools", "judge_type", "judge_score", "fully_answered", "tokens", "latency_ms", "outcome"];
+  const KEY_FIELDS = ["intent", "agent", "plan_type", "replanned", "tools", "judge_type", "judge_score", "fully_answered", "tokens", "latency_ms", "outcome"];
 
   function clock(iso) {
     const d = new Date(iso);

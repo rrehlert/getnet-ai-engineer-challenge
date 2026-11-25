@@ -42,7 +42,7 @@ Decisions adopted at the start:
 | 3 | 2026-11-11 21:06:46 | 21:58:52 | 52m06s | 2h42m35s | `improve-s3-start`, `improve-s3-stop` |
 | 4 | 2026-11-11 22:22:54 | 23:05:33 | 42m39s | 3h25m14s | `improve-s4-start`, `improve-s4-stop` |
 | 5 | 2026-11-12 16:10:45 | 18:54:35 | 1h51m59s (pause 17:23:09–18:15:00) | 5h17m13s | `improve-s5-start`, `improve-s5-stop` |
-| 6 | 2026-11-25 16:07:39 | | | | `improve-s6-start` |
+| 6 | 2026-11-25 16:07:39 | 19:16:46 | 2h38m35s (pause 17:40:44–18:11:16) | 7h55m48s | `improve-s6-start`, `improve-s6-stop` |
 
 ## Checkpoints
 
@@ -63,6 +63,12 @@ Decisions adopted at the start:
 | `improve+270m` | `724edff` | 4h30m | `demo-clients` spec + tickets; 01 (page, login, anonymous chat), 05 (mock Merchants), 02 (Merchant view) merged |
 | `improve+300m` | `7da46a9` | 5h00m | 03 (Operator view), 04 (events panel) merged; first live-review fixes |
 | `improve-s5-stop` | `e53498e` | 5h17m | Operator Mine tab; live two-window walkthrough done (below) |
+| `improve+330m` | `e5f3f35` | 5h30m | Session 6 start; grilling under way |
+| `improve+360m` | `d6c7944` | 6h00m | ADR 0007, glossary, `multi-intent-orchestration` spec + tickets |
+| `improve+390m` | `c7bd1c2` | 6h30m | 01 (Plan), 06 (eval) merged |
+| `improve+420m` | `e796657` | 7h00m | 01–06 merged, code review fixes (541 tests); diaries. Live check not started (pause 17:40:44–18:11:16) |
+| `improve+450m` | `16fb291` | 7h30m | 07 live check done; fixes: dependent Plan for a how-to about the Merchant's terminal, dependent Knowledge searches the Corpus first |
+| `improve-s6-stop` | `16fb291` | 7h56m | 07 eval: all 4 thresholds pass (Mixed incomplete 92% → 40%) |
 
 ## Sessions
 
@@ -354,5 +360,24 @@ Done (clock started 16:07:39, tag `improve-s6-start` on `8e114d4`):
 | 16:08–16:37 | — | Grilling (Q1–Q23, below) |
 | 16:39:15 | `6612fc1` | ADR 0007 (planned graph, one bounded Replan vs supervisor loop); Glossary: Agent rule, Plan, Step, Executor, Synthesizer, Critic, Replan |
 | 16:40:52 | `1ed23cd` | Spec + tickets 01–07 |
+| 17:05:36 | `f61cc76` | `ORCHESTRATION_RUN_DIARY.md` (off the clock) |
+| 17:13:55 | `9cf946d` | 01 merged: Router Agent returns a Plan |
+| 17:17:41 | `c7bd1c2` | 06 merged: eval and Judges score Plans |
+| 17:20:48 | `c9a7914` | 02 merged: Executor (parallel `Send`) + Synthesizer |
+| 17:25:30 | `9c31368` | 03 merged: dependent Step, Corpus only |
+| 17:27:07 | `d8f03f1` | 04 merged: Critic + one Replan |
+| 17:30:17 | `adf282a` | 05 merged: escalation across Steps |
+| 17:40:03 | `37930ee` | Code review fixes merged (541 tests) |
+| 17:40:44 | `e796657` | Diaries (off the clock) |
+| 17:40:44–18:11:16 | — | **Pause** |
+| 18:27–18:48 | — | 07 live check on a throwaway stack (port 8001): 2 Plan problems found |
+| 18:36:37 | `addaf4d` | Fixes: dependent Plan for a how-to about the Merchant's own terminal; dependent Knowledge forced to search the Corpus first (545 tests) |
+| 18:47:46 | `16fb291` | [23] fix fact accepts "another payment method" (post-run widening) |
+| 18:49–19:04 | — | 07 eval: 72 runs, all 4 thresholds pass |
+| 19:16:46 | — | Human accepts the result (no re-tuning). **Clock stop** (tag `improve-s6-stop`) |
 
-Feature log (problem, design, grilling decisions, waves, eval vs thresholds): [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md). This diary keeps the clock, tags and checkpoints.
+Feature log (problem, design, grilling decisions, waves, live check, eval vs thresholds): [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md). This diary keeps the clock, tags and checkpoints.
+
+Checkpoint evals: the ticket 07 eval (`16fb291`, 18:49–19:04) is the session's eval; none at +330m..+420m (no orchestration code to test live before 07).
+
+Off the clock: README (orchestration, `/chat` fields, eval by plan type, limitations), both diaries, ticket 07 and spec closed, merge into `main`.

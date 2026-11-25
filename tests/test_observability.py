@@ -45,7 +45,7 @@ def coverage(intents_needed, fully_answered, missing="", score=1.0, reason="r"):
 
 
 def app_for(route_fn, **kw):
-    return create_app(graph=build_graph(route_fn, knowledge, support), **{"auth": auth(), "judge_enabled": False, **kw})
+    return create_app(graph=build_graph(route_fn, knowledge, support, knowledge_corpus=knowledge), **{"auth": auth(), "judge_enabled": False, **kw})
 
 
 def test_request_log_line_has_spec_fields(caplog):
@@ -291,3 +291,71 @@ def test_coverage_judge_prompt_uses_the_intent_policy_and_sees_the_reply():
     assert schema.__name__ == "Coverage"
     assert INTENT_POLICY in system
     assert "the reply" in human and "Intent chosen: support" in human
+
+
+# The route Judge scores the Plan (multi-intent orchestration)
+
+PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Why is Caixa 1 offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "How to set up Wi-Fi on a POS Smart?", "depends_on": [1]},
+]
+
+
+def test_route_judge_input_contains_the_plan():
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+
+    judge_all(model, plan=PLAN)
+
+    route_call = model.seen[0]
+    system, human = route_call[0].content, route_call[-1].content
+    assert "Why is Caixa 1 offline?" in human and "How to set up Wi-Fi on a POS Smart?" in human
+    assert '"depends_on": [1]' in human
+    assert "dependency" in system.lower() and "split" in system.lower()
+
+
+def test_route_judge_without_a_plan_sees_one_step_of_the_intent():
+    from app.judge import JUDGES
+
+    (_, _), (_, human) = JUDGES["route"][1](message="m?", intent="support", user_id="cliente1988")
+
+    assert '"agent": "support"' in human
+
+
+def test_chat_judges_receive_the_graph_plan():
+    class PlanGraph:
+        def invoke(self, state):
+            return {"intent": "support", "answer": "Offline; Wi-Fi steps.", "sources": [], "steps": ["router"],
+                    "tokens": 1, "plan": PLAN, "plan_type": "dependent"}
+
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+    client = TestClient(create_app(graph=PlanGraph(), judge_enabled=True, judge_model=model, auth=auth()))
+
+    assert post(client).status_code == 200
+
+    assert "How to set up Wi-Fi on a POS Smart?" in model.seen[0][-1].content
+
+
+def test_request_tools_never_list_workflow_nodes(caplog):
+    # The Synthesizer, the Critic and the Replan are nodes of the Router Agent's workflow, not tools.
+    def two_steps(state):
+        return {"plan": [{"id": 1, "agent": "support", "sub_question": "a?", "depends_on": []},
+                         {"id": 2, "agent": "knowledge", "sub_question": "b?", "depends_on": []}],
+                "steps": ["router"]}
+
+    def critic(state):
+        return {"uncovered": [2], "steps": ["critic"]}
+
+    def replanner(state):
+        return {"plan": [{"id": 1, "agent": "knowledge", "sub_question": "c?", "depends_on": []}],
+                "steps": ["router", "replan"]}
+
+    def knowledge_tool(state):
+        return {"answer": "k", "sources": [], "steps": ["knowledge", "search_corpus"]}
+
+    graph = build_graph(two_steps, knowledge_tool, support, critic=critic, replanner=replanner)
+    caplog.set_level(logging.INFO)
+    post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False)), message="hi")
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["replanned"] is True
+    assert set(line["tools"]) == {"search_corpus"}

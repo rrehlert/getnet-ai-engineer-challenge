@@ -52,6 +52,28 @@ def test_anonymous_account_question_gets_the_login_reply_and_support_never_runs(
     assert "faça login" in LOGIN_REPLY and "log in" in LOGIN_REPLY
 
 
+def test_anonymous_mixed_plan_answers_the_product_part_with_a_login_hint_and_stores_nothing():
+    from app.graph import LOGIN_REPLY
+
+    def route(state):
+        return {"plan": [
+            {"id": 1, "agent": "support", "sub_question": "my deposits?", "depends_on": []},
+            {"id": 2, "agent": "knowledge", "sub_question": "what is Pix?", "depends_on": []},
+        ], "steps": ["router"]}
+
+    support = SpySupport()
+    client = anonymous_client(route, support)
+
+    body = client.post("/chat", json={"message": "my deposits, and what is Pix?"}).json()
+
+    assert support.calls == []
+    # The default (model-free) Synthesizer joins the Step answers.
+    assert body["answer"] == f"{LOGIN_REPLY}\n\nknowledge answer to what is Pix?"
+    assert body["agent"] == "router"
+    assert body["intent"] == "support"
+    assert body["conversation_id"] is None
+
+
 def test_anonymous_graph_state_has_no_merchant():
     graph = CapturingGraph()
     client = TestClient(make_app(graph=graph))
