@@ -1,0 +1,42 @@
+# Orchestration run diary
+
+Feature log for `multi-intent-orchestration` (B5, expanded), the response to the 8.4 feedback's weakest item: **Agentic Reasoning & Orchestration 6.8** ("Router → um specialist"; no planner, decomposition, Support → Knowledge, critic, synthesis or observe → replan).
+
+- **Clock, tags, checkpoints:** [`IMPROVEMENT_RUN_DIARY.md`](IMPROVEMENT_RUN_DIARY.md), session 6 onwards. This file has no clock of its own, and its edits are off the clock.
+- **Spec and tickets:** `.scratch/multi-intent-orchestration/`. **Decision:** `docs/adr/0007-planned-graph-with-bounded-replan.md`. **Terms:** `GLOSSARY.md` (Orchestration).
+
+## Problem and evidence
+
+- Challenge L21: the Router Agent picks "which specialized agent (or sequence of agents)" and manages "the workflow and data flow between agents". Before: one Intent per Message.
+- Baseline (`evals/baseline.json`): 24% of runs are Mixed questions, 92% of those answered incompletely (session 4 re-run: 18% / 75%). The threshold (≥10% and ≥50%) was fixed before the data. The coverage Judge agreed 12/12 with the labelled Mixed scenarios.
+- Examples: ef54618a Caixa 1 offline + Wi-Fi → Support only, coverage 0.42. fa42d2a0 Get Clássica vs Smart → "not found" returned as final, coverage 0.6.
+
+## Design
+
+Router Agent returns a Plan (≤3 Steps) → Executor (parallel `Send`, or Customer Support → Knowledge) → Synthesizer → Critic → at most 1 Replan → honest partial answer. A one-Step Plan takes today's path. Why not a supervisor loop: ADR 0007.
+
+## Success thresholds (fixed 2026-11-25, before any run)
+
+- Mixed incomplete rate ≤ 40%.
+- Single-Step scenarios: facts ≥ baseline −5pp, routing 100%.
+- Plan accuracy ≥ 90% on labelled scenarios.
+- Tokens and latency per plan type: reported, no threshold.
+
+## Session 6 — 2026-11-25
+
+Grilling 16:08–16:37 (Q1–Q23), ADR 0007 + Glossary `6612fc1`, spec + tickets `1ed23cd`.
+
+Decisions (grilling):
+
+- Dependent Step in scope: Customer Support → Knowledge only, one link. The dependent Knowledge Step searches the Corpus only (no web tool, enforced in code). It gets Support's answer text, not raw Evidence, and still runs if its dependency failed.
+- Plan: at most 3 Steps, the same agent allowed twice. `unsupported`/`human` only as a Plan's only Step. Invalid Plans are repaired, never fail. Each Step sees the history + its sub-question.
+- Critic: its own structured call (not self-graded by the Synthesizer), only for Plans with 2 or more Steps and no escalation. "Not found" counts as uncovered. Replan = the Router Agent again, for the gaps only, at most once. The Synthesizer then states what is missing; no second Critic.
+- One Step escalates: answer the other parts, then transfer. The Escalator sees all Steps.
+- `/chat` keeps `intent` (primary = first Step's) and `agent` (`router` for a synthesized reply), and adds `intents` and `plan`. The Turn stores the primary Intent. `sub_question` follows `LOG_MESSAGES`.
+- Anonymous mixed question: the login text for the account part, the Knowledge part answered.
+- `LLM_MODEL` for every node, no `ROUTER_MODEL`. Synthesizer and Critic are model nodes of the Router Agent's workflow, not Agents (rule: an Agent's model chooses actions or control flow).
+- The route Judge scores the Plan. `routing_ok` = Plan agents ⊇ needed Intents. Plan accuracy = equality.
+- Success thresholds, fixed before the re-run: Mixed incomplete ≤ 40%; single-Step facts ≥ baseline −5pp and routing 100%; plan accuracy ≥ 90%.
+- Execution: implementer subagents in worktrees, `--no-ff` into `multi-intent-orchestration`; 07 (live check, eval) with the human at the keyboard.
+
+Implementation plan (task graph): wave 1 = 01 and 06 in parallel; wave 2 = 02; wave 3 = 03 and 04 in parallel; wave 4 = 05; then 07 with the human.

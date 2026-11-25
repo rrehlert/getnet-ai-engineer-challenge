@@ -12,6 +12,6 @@
 
 - [ ] Live check notes with trace ids in the diary
 - [ ] Eval results saved; thresholds reported pass/fail as they came out
-- [ ] README updated (off the clock)
+- [ ] README updated and `ORCHESTRATION_RUN_DIARY.md` filled in: live check, eval by plan type vs thresholds (off the clock)
 
 ## Comments
