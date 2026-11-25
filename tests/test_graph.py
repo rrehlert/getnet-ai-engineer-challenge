@@ -121,7 +121,7 @@ def test_a_one_step_plan_runs_exactly_as_one_intent_did():
     assert result["plan_type"] == "single"
 
 
-def test_a_multi_step_plan_runs_only_its_first_step_for_now(caplog):
+def test_a_multi_step_plan_runs_every_step_then_the_synthesizer():
     from app.router import Step
 
     result = run(model_route(
@@ -129,11 +129,12 @@ def test_a_multi_step_plan_runs_only_its_first_step_for_now(caplog):
         Step(id=2, agent="knowledge", sub_question="how to fix?", depends_on=[1]),
     ))
 
-    assert result["steps"] == ["router", "support", "support_tool"]
+    assert sorted(result["steps"]) == sorted(
+        ["router", "support", "support_tool", "knowledge", "knowledge_tool", "synthesizer"]
+    )
     assert result["intent"] == "support"
     assert [s["agent"] for s in result["plan"]] == ["support", "knowledge"]
     assert result["plan_type"] == "dependent"
-    assert "first Step" in caplog.text
 
 
 def test_a_router_that_sets_only_an_intent_gets_a_one_step_plan_of_the_whole_message():
