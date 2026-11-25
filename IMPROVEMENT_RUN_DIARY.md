@@ -25,7 +25,7 @@ Order: **A. Fixes → B. Core → C. QoL/extras**. One spec per feature under `.
 | `conversations-identity` | B2 + B3. SQLite persistence, multi-turn memory with ownership, dev login + JWT, roles. **Done** (session 3) |
 | `human-takeover` | B4. Human takeover of conversations, Escalator agent, operator API, audit. **Done** (sessions 4–5) |
 | `demo-clients` | C1–C3. Merchant and Operator frontends (one static page), live events panel, more mock data. **Done** (session 5). CLI helper (C4) dropped, SSE (C5) out |
-| `multi-intent-router` | B5. Only if coverage data shows enough mixed questions answered incompletely |
+| `multi-intent-orchestration` | B5, expanded (replaces `multi-intent-router`; threshold met in the baseline). Router Agent outputs a Plan of Steps → Executor (parallel or Support → Knowledge) → Synthesizer → Critic with at most 1 Replan; escalation across Steps; eval for orchestration |
 
 Decisions adopted at the start:
 
@@ -42,6 +42,7 @@ Decisions adopted at the start:
 | 3 | 2026-11-11 21:06:46 | 21:58:52 | 52m06s | 2h42m35s | `improve-s3-start`, `improve-s3-stop` |
 | 4 | 2026-11-11 22:22:54 | 23:05:33 | 42m39s | 3h25m14s | `improve-s4-start`, `improve-s4-stop` |
 | 5 | 2026-11-12 16:10:45 | 18:54:35 | 1h51m59s (pause 17:23:09–18:15:00) | 5h17m13s | `improve-s5-start`, `improve-s5-stop` |
+| 6 | 2026-11-25 16:07:39 | | | | `improve-s6-start` |
 
 ## Checkpoints
 
@@ -340,3 +341,13 @@ Open:
 - Merchants can't close a Conversation.
 - Empty `JWT_SECRET` logs everyone out on each rebuild.
 - `b18af58` fails on its own (its test needs the next commit); left, no history rewrite.
+
+### Session 6 — 2026-11-25
+
+Goal: `multi-intent-orchestration` (B5, expanded after the 8.4 feedback: Agentic Reasoning & Orchestration 6.8). Grilling on the open decisions, ADR 0007, Glossary, spec + tickets, then implement. Prep (off the clock, no repo changes): `private/HANDOFF_ORCHESTRATION_SESSION.md`.
+
+Done (clock started 16:07:39, tag `improve-s6-start` on `8e114d4`):
+
+| Time | Commit | What |
+|---|---|---|
+| 16:07:39 | — | Clock start; diary: session 6 row, plan row `multi-intent-orchestration` |
