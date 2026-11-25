@@ -25,3 +25,14 @@
 - Anonymous: escalation already dropped per Step by `_never_empty` (ticket 02), so a mixed anonymous Plan never reaches the Escalator (tested).
 - Tests: `tests/test_multi_step_escalation.py` (graph, /chat store + Handoff, anonymous, Escalator prompt). Existing single-Step escalation tests unchanged.
 - Unverified: real-model Handoff Brief quality for multi-step (no live run).
+
+### Code review fixes (branch `mio-review-fixes`)
+
+- Corpus-only fails closed: `build_graph` without `knowledge_corpus` → a dependent Knowledge Step raises, never the web agent. Corpus-only toolset is an allowlist (`search_corpus`); `main` builds it from `search_corpus` only.
+- Replan capped: merged Plan ≤ 3 Steps (`replan_room`); the Replan prompt says how many; extra Steps cut (dependency on a cut Step dropped); full Plan → no Replan.
+- Anonymous mixed Plan: login-answered Steps left out of the Critic input (none left → no Critic call), so never a Replan.
+- Request log `tools` leaves out `synthesizer`, `critic`, `replan`.
+- Events panel `KEY_FIELDS` gains `plan_type`, `replanned`.
+- Naming: `StepTask` → `StepInput`; `SYNTHESIZER_STEP`/`CRITIC_STEP`/`REPLAN_STEP` → `*_NODE`; `StepResult.steps` → `trace`.
+- Dedup: `single_step_plan` (graph, router fallback, route Judge; sync test with `scripts/scenarios.py`); `plan_type` set once (`_planned`), reused by the log; router `identity()`; unsupported/human Replan Steps dropped in the replanner only; `agent_for_result` (main, log, eval); eval `_fact_rate` / `_plan_types` reused.
+- Spec: accepted deviations recorded.

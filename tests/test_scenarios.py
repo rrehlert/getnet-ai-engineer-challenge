@@ -91,6 +91,19 @@ def test_dataset_agents_match_the_graph():
     assert AGENTS == set(get_args(Agent))
 
 
+def test_plan_helpers_match_the_graph():
+    # scripts/scenarios.py runs without importing `app`, so it keeps its own copies.
+    from app.graph import plan_type, single_step_plan
+    from scripts.scenarios import plan_of, plan_type_of
+
+    assert plan_of({"intent": "support"}) == single_step_plan("support", "")
+    parallel = [{"id": 1, "agent": "support", "sub_question": "a", "depends_on": []},
+                {"id": 2, "agent": "knowledge", "sub_question": "b", "depends_on": []}]
+    dependent = [parallel[0], {**parallel[1], "depends_on": [1]}]
+    for plan in (single_step_plan("knowledge", "m"), parallel, dependent):
+        assert plan_type_of({"plan": plan}) == plan_type(plan)
+
+
 def test_dataset_starts_with_the_original_scenarios():
     scenarios = load_scenarios()
 

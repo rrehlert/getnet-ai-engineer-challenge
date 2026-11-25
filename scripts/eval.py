@@ -25,7 +25,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from app.graph import agent_for, is_multi_step
+from app.graph import agent_for_result
 from app.judge import JUDGES, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
@@ -163,6 +163,11 @@ def _mean(values: list[float]) -> float | None:
     return sum(values) / len(values) if values else None
 
 
+def _fact_rate(records: list[Record]) -> float | None:
+    facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
+    return _rate(sum(facts), len(facts)) if facts else None
+
+
 def plan_type_of_record(record: Record) -> str | None:
     """A failed run has none; a record from before Plans (older baseline) is `single`."""
     if record["error"] is not None:
@@ -179,12 +184,11 @@ def by_plan_type(records: list[Record]) -> dict:
             groups[plan_type].append(r)
     stats = {}
     for plan_type, rs in groups.items():
-        facts = [r["facts_ok"] for r in rs if r["facts_ok"] is not None]
         latencies = [r["latency_ms"] for r in rs if r.get("latency_ms") is not None]
         stats[plan_type] = {
             "runs": len(rs),
             "coverage_mean": _mean([c["score"] for c in _coverage(rs)]),
-            "fact_pass_rate": _rate(sum(facts), len(facts)) if facts else None,
+            "fact_pass_rate": _fact_rate(rs),
             "tokens_mean": _mean([r["tokens"] for r in rs]),
             "latency_p50": _percentile(latencies, 0.5),
             "latency_p90": _percentile(latencies, 0.9),
@@ -203,11 +207,6 @@ PLAN_ACCURACY_MIN = 0.90
 def _single_step_runs(records: list[Record]) -> list[Record]:
     """Runs of single-intent scenarios (no labelled `intents_needed`)."""
     return [r for r in records if not r["intents_needed"]]
-
-
-def _fact_rate(records: list[Record]) -> float | None:
-    facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
-    return _rate(sum(facts), len(facts)) if facts else None
 
 
 def _plan_accuracy_of(results: dict) -> dict:
@@ -339,10 +338,7 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
     record["latency_ms"] = round((time.perf_counter() - started) * 1000)
     if record["error"] is None:
         # As `/chat` reports it: the Escalator for an escalated Turn, the Router for refusals/login.
-        result["agent"] = agent_for(
-            result["intent"], anonymous=scenario.user_id is None, escalated=result.get("handoff") is not None,
-            synthesized=is_multi_step(result.get("plan")),
-        )
+        result["agent"] = agent_for_result(result, scenario.user_id)
     check = check_reply(result, scenario)
     record.update(
         routing_ok=check.routing_ok, facts_ok=check.facts_ok, missing_facts=check.missing_facts, plan_ok=check.plan_ok
@@ -496,7 +492,7 @@ def _ordered_plan_types(plan_types) -> list[str]:
 
 
 def _plan_type_lines(results: dict) -> list[str]:
-    by_type = results.get("by_plan_type") or by_plan_type(results.get("runs", []))
+    by_type = _plan_types(results)
     lines = ["by plan type"]
     for plan_type in _ordered_plan_types(by_type):
         s = by_type[plan_type]

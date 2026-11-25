@@ -21,7 +21,8 @@ def fake_specialist(name):
 
 
 def run(route_fn, message="hi", user_id="cliente1988"):
-    graph = build_graph(route_fn, fake_specialist("knowledge"), fake_specialist("support"))
+    graph = build_graph(route_fn, fake_specialist("knowledge"), fake_specialist("support"),
+                        knowledge_corpus=fake_specialist("knowledge"))
     return graph.invoke({"message": message, "user_id": user_id})
 
 

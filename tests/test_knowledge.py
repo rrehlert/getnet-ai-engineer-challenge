@@ -255,3 +255,15 @@ def test_an_anonymous_corpus_only_agent_has_only_search_corpus():
 
     assert model.bound == ("search_corpus",)
     assert "web_search" not in model.seen[0][0].content
+
+
+def test_a_corpus_only_agent_keeps_only_search_corpus_whatever_other_tools_are_called():
+    # An allowlist, not a denylist: a web tool under another name never reaches the corpus-only agent.
+    other_web = make_web_search(None, lambda q: [])
+    other_web.name = "internet_lookup"
+    model = scripted(final("ok"))
+
+    make_knowledge(model, [make_search_corpus(FakeIndex(PIX_HITS), threshold=0.43), other_web],
+                   today=lambda: TODAY, corpus_only=True)({"message": "wifi", "user_id": None})
+
+    assert model.bound == ("search_corpus",)
