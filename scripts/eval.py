@@ -12,6 +12,7 @@ import argparse
 import hashlib
 import json
 import logging
+import math
 import os
 import secrets
 import subprocess
@@ -137,6 +138,60 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
     return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
 
 
+def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
+    """Labelled scenarios only: runs whose set of Plan agents == `intents_needed` (a failed run is wrong)."""
+    scenarios = {}
+    for sid, records in by_scenario.items():
+        if not records[0]["intents_needed"]:
+            continue
+        correct = sum(r.get("plan_ok") is True for r in records)
+        scenarios[sid] = {"runs": len(records), "correct": correct, "rate": _rate(correct, len(records))}
+    runs = sum(s["runs"] for s in scenarios.values())
+    correct = sum(s["correct"] for s in scenarios.values())
+    return {"scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs)}
+
+
+def _percentile(values: list[float], p: float) -> float | None:
+    """Nearest-rank percentile; None for no values."""
+    if not values:
+        return None
+    ordered = sorted(values)
+    return ordered[max(0, math.ceil(p * len(ordered)) - 1)]
+
+
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
+def plan_type_of_record(record: Record) -> str | None:
+    """A failed run has none; a record from before Plans (older baseline) is `single`."""
+    if record["error"] is not None:
+        return None
+    return record.get("plan_type") or "single"
+
+
+def by_plan_type(records: list[Record]) -> dict:
+    """Per plan type (answered runs only): runs, coverage Score mean, fact pass rate, tokens mean, latency p50/p90."""
+    groups: dict[str, list[Record]] = defaultdict(list)
+    for r in records:
+        plan_type = plan_type_of_record(r)
+        if plan_type is not None:
+            groups[plan_type].append(r)
+    stats = {}
+    for plan_type, rs in groups.items():
+        facts = [r["facts_ok"] for r in rs if r["facts_ok"] is not None]
+        latencies = [r["latency_ms"] for r in rs if r.get("latency_ms") is not None]
+        stats[plan_type] = {
+            "runs": len(rs),
+            "coverage_mean": _mean([c["score"] for c in _coverage(rs)]),
+            "fact_pass_rate": _rate(sum(facts), len(facts)) if facts else None,
+            "tokens_mean": _mean([r["tokens"] for r in rs]),
+            "latency_p50": _percentile(latencies, 0.5),
+            "latency_p90": _percentile(latencies, 0.9),
+        }
+    return stats
+
+
 def _scenario_summary(records: list[Record]) -> dict:
     first = records[0]
     coverage = _coverage(records)
@@ -165,6 +220,8 @@ def aggregate(records: list[Record]) -> dict:
         "overall": summarize(records),
         "mixed": mixed_stats(records),
         "labelled_mixed": _labelled_mixed(by_scenario),
+        "plan_accuracy": plan_accuracy(by_scenario),
+        "by_plan_type": by_plan_type(records),
     }
 
 

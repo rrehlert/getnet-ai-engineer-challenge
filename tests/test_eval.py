@@ -32,6 +32,9 @@ def record(
     tokens=10,
     error=None,
     intents_needed=(),
+    plan_type="single",
+    plan_ok=None,
+    latency_ms=5,
 ):
     """A run record as the runner writes it; `coverage` is (intents_needed, fully_answered)."""
     verdicts = {judge_type: {"score": score, "reason": "r"} for judge_type, score in (scores or {}).items()}
@@ -55,8 +58,11 @@ def record(
         "missing_facts": [],
         "verdicts": verdicts,
         "tokens": tokens,
-        "latency_ms": 5,
+        "latency_ms": latency_ms,
         "error": error,
+        "plan_type": None if error else plan_type,
+        "plan_ok": plan_ok,
+        "replanned": False,
     }
 
 
@@ -603,3 +609,43 @@ def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
 
     assert seen[1]["plan"] == DEPENDENT_PLAN
     assert [s["agent"] for s in seen[0]["plan"]] == ["knowledge"]
+
+
+def test_plan_accuracy_overall_and_per_labelled_scenario():
+    needed = ["support", "knowledge"]
+    records = [
+        record("14", "support", intents_needed=needed, plan_ok=True, plan_type="parallel"),
+        record("14", "support", intents_needed=needed, plan_ok=False),
+        record("15", "support", intents_needed=needed, plan_ok=True, plan_type="dependent"),
+        record("15", "support", intents_needed=needed, error="rate_limited"),  # failed: counts as wrong
+        record("01", "knowledge"),  # not labelled: left out
+    ]
+
+    accuracy = aggregate(records)["plan_accuracy"]
+
+    assert accuracy["scenarios"] == {
+        "14": {"runs": 2, "correct": 1, "rate": 0.5},
+        "15": {"runs": 2, "correct": 1, "rate": 0.5},
+    }
+    assert (accuracy["runs"], accuracy["correct"], accuracy["rate"]) == (4, 2, 0.5)
+
+
+def test_breakdown_by_plan_type():
+    records = [
+        record("01", tokens=10, latency_ms=100, facts_ok=True, coverage=(["knowledge"], True)),
+        record("02", tokens=20, latency_ms=200, facts_ok=False, coverage=(["support"], False)),
+        record("03", tokens=30, latency_ms=300),
+        record("14", "support", plan_type="dependent", tokens=100, latency_ms=1000, facts_ok=True),
+        record("14", "support", error="rate_limited"),  # no Plan: counted in errors, not a plan type
+    ]
+
+    by_type = aggregate(records)["by_plan_type"]
+
+    assert set(by_type) == {"single", "dependent"}
+    single = by_type["single"]
+    assert single["runs"] == 3
+    assert single["coverage_mean"] == pytest.approx(0.7)  # 1.0 and 0.4
+    assert single["fact_pass_rate"] == 0.5
+    assert single["tokens_mean"] == 20
+    assert single["latency_p50"] == 200 and single["latency_p90"] == 300
+    assert by_type["dependent"]["coverage_mean"] is None and by_type["dependent"]["fact_pass_rate"] == 1.0
