@@ -40,3 +40,29 @@ Decisions (grilling):
 - Execution: implementer subagents in worktrees, `--no-ff` into `multi-intent-orchestration`; 07 (live check, eval) with the human at the keyboard.
 
 Implementation plan (task graph): wave 1 = 01 and 06 in parallel; wave 2 = 02; wave 3 = 03 and 04 in parallel; wave 4 = 05; then 07 with the human.
+
+### Implementation (`/implement-spec`, integration branch `multi-intent-orchestration`)
+
+One implementer subagent per ticket, each in its own worktree, driving TDD; merged `--no-ff`. All fakes, no real LLM calls.
+
+| Wave | Ticket | Merge | Tests |
+|---|---|---|---|
+| 1 | 01 Router Agent returns a Plan | `9cf946d` | 431 → 468 |
+| 1 | 06 Eval and Judges score Plans | `c7bd1c2` | 489 |
+| 2 | 02 Executor + Synthesizer | `c9a7914` | 499 |
+| 3 | 03 Dependent Step, Corpus only | `9c31368` | 508 |
+| 3 | 04 Critic + one Replan | `d8f03f1` | 525 |
+| 4 | 05 Escalation across Steps | `adf282a` | 532 |
+| — | Code review fixes | `37930ee` | 541 |
+
+Code review (Standards + Spec, two parallel reviewers), fixed:
+- Corpus-only failed open: without the Corpus-only agent, a dependent Step fell back to the Knowledge agent with web search. Now it refuses, and the Corpus-only toolset is an allowlist (`search_corpus`).
+- A Replan could grow the Plan to 6 Steps; it is now capped at 3 in total.
+- For an anonymous mixed question the Critic could flag the login answer and trigger a pointless Replan. Login Steps are now left out of the Critic.
+- `synthesizer`/`critic` were listed under `tools` in the log line; the events panel now shows `plan_type`/`replanned`.
+- Naming (Step avoids "Task"; graph node constants no longer say STEP) and duplication (one-Step Plan helper, `plan_type` once, `agent_for_result`).
+- Accepted deviations, recorded in the spec: a Replan drops `unsupported`/`human` Steps; `/chat` also returns `replanned`; a blank `sub_question` becomes the whole Message.
+
+Left as the spec says: the Synthesizer, Critic and Replan fall back on model errors (joined answers / covered / no new Steps) instead of returning a 503.
+
+Not verified yet: none of the new prompts (Plan splitting, Synthesizer, Critic, Replan, multi-step Handoff Brief) has run on a real model. That is ticket 07.

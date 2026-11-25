@@ -63,6 +63,9 @@ Decisions adopted at the start:
 | `improve+270m` | `724edff` | 4h30m | `demo-clients` spec + tickets; 01 (page, login, anonymous chat), 05 (mock Merchants), 02 (Merchant view) merged |
 | `improve+300m` | `7da46a9` | 5h00m | 03 (Operator view), 04 (events panel) merged; first live-review fixes |
 | `improve-s5-stop` | `e53498e` | 5h17m | Operator Mine tab; live two-window walkthrough done (below) |
+| `improve+330m` | `e5f3f35` | 5h30m | Session 6 start; grilling under way |
+| `improve+360m` | `d6c7944` | 6h00m | ADR 0007, glossary, `multi-intent-orchestration` spec + tickets |
+| `improve+390m` | `c7bd1c2` | 6h30m | 01 (Plan), 06 (eval) merged |
 
 ## Sessions
 
@@ -354,5 +357,13 @@ Done (clock started 16:07:39, tag `improve-s6-start` on `8e114d4`):
 | 16:08–16:37 | — | Grilling (Q1–Q23, below) |
 | 16:39:15 | `6612fc1` | ADR 0007 (planned graph, one bounded Replan vs supervisor loop); Glossary: Agent rule, Plan, Step, Executor, Synthesizer, Critic, Replan |
 | 16:40:52 | `1ed23cd` | Spec + tickets 01–07 |
+| 17:05:36 | `f61cc76` | `ORCHESTRATION_RUN_DIARY.md` (off the clock) |
+| 17:13:55 | `9cf946d` | 01 merged: Router Agent returns a Plan |
+| 17:17:41 | `c7bd1c2` | 06 merged: eval and Judges score Plans |
+| 17:20:48 | `c9a7914` | 02 merged: Executor (parallel `Send`) + Synthesizer |
+| 17:25:30 | `9c31368` | 03 merged: dependent Step, Corpus only |
+| 17:27:07 | `d8f03f1` | 04 merged: Critic + one Replan |
+| 17:30:17 | `adf282a` | 05 merged: escalation across Steps |
+| 17:40:03 | `37930ee` | Code review fixes merged (541 tests) |
 
 Feature log (problem, design, grilling decisions, waves, eval vs thresholds): [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md). This diary keeps the clock, tags and checkpoints.
