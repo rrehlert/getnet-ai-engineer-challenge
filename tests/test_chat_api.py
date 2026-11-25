@@ -12,6 +12,35 @@ def route_to(intent, reply=""):
     return lambda state: {"intent": intent, "answer": reply, "steps": ["router"], "tokens": 3}
 
 
+def plan_to(*agents, depends_on=None):
+    """A Router that returns a Plan of these agents (Step i+1 asks "part i+1")."""
+    plan = [
+        {"id": i, "agent": a, "sub_question": f"part {i}", "depends_on": (depends_on or {}).get(i, [])}
+        for i, a in enumerate(agents, start=1)
+    ]
+    return lambda state: {"plan": plan, "steps": ["router"], "tokens": 3}
+
+
+def test_chat_returns_the_plan_and_its_intents_with_the_first_step_as_the_intent():
+    body = post(client_for(plan_to("support", "knowledge", "support", depends_on={2: [1]}))).json()
+
+    assert body["intent"] == "support"
+    assert body["agent"] == "support"
+    assert body["intents"] == ["support", "knowledge"]
+    assert body["plan"] == [
+        {"id": 1, "agent": "support", "sub_question": "part 1", "depends_on": []},
+        {"id": 2, "agent": "knowledge", "sub_question": "part 2", "depends_on": [1]},
+        {"id": 3, "agent": "support", "sub_question": "part 3", "depends_on": []},
+    ]
+
+
+def test_a_one_step_reply_has_a_one_step_plan():
+    body = post(client_for(route_to("knowledge")), message="What is Get Smart?").json()
+
+    assert body["intents"] == ["knowledge"]
+    assert body["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "What is Get Smart?", "depends_on": []}]
+
+
 def knowledge(state):
     return {
         "answer": "Get Smart has a touchscreen.",
