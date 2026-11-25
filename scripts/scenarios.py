@@ -38,17 +38,43 @@ class CheckResult:
     routing_ok: bool
     facts_ok: bool | None  # None: the scenario declares no facts
     missing_facts: list[Fact]
+    plan_ok: bool | None = None  # Plan accuracy; None: the scenario has no labelled `intents_needed`
+
+
+def plan_of(body: dict) -> list[dict]:
+    """The Plan's Steps; a body without one (an older graph or API) is one Step of its `intent`."""
+    plan = body.get("plan")
+    if plan:
+        return plan
+    return [{"id": 1, "agent": body.get("intent"), "sub_question": "", "depends_on": []}]
+
+
+def plan_type_of(body: dict) -> str:
+    """`single`, `parallel` or `dependent`: the body's own `plan_type`, else derived from the Plan."""
+    if body.get("plan_type"):
+        return body["plan_type"]
+    plan = plan_of(body)
+    if len(plan) == 1:
+        return "single"
+    return "dependent" if any(step.get("depends_on") for step in plan) else "parallel"
+
+
+def plan_agents(body: dict) -> set[str]:
+    return {step.get("agent") for step in plan_of(body)}
 
 
 def check_reply(body: dict, scenario: Scenario) -> CheckResult:
     answer = (body.get("answer") or "").casefold()
     missing = [fact for fact in scenario.facts if not any(alt.casefold() in answer for alt in fact)]
+    agents = plan_agents(body)
+    needed = set(scenario.intents_needed)
+    # A Mixed question: the Plan covers every needed Intent (extra Steps allowed). Single-intent: exactly it.
+    routed = agents >= needed if needed else agents == {scenario.intent}
     return CheckResult(
-        # A Mixed question is routed right to any of its needed Intents; coverage judges the rest.
-        routing_ok=body.get("intent") in {scenario.intent, *scenario.intents_needed}
-        and (scenario.agent is None or body.get("agent") == scenario.agent),
+        routing_ok=routed and (scenario.agent is None or body.get("agent") == scenario.agent),
         facts_ok=not missing if scenario.facts else None,
         missing_facts=missing,
+        plan_ok=agents == needed if needed else None,
     )
 
 

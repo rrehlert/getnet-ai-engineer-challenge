@@ -292,7 +292,7 @@ def test_runner_records_each_run_with_checks_and_verdicts(tmp_path):
     assert first["verdicts"]["coverage"]["intents_needed"] == ["support", "knowledge"]
     assert first["error"] is None and isinstance(first["latency_ms"], int)
     [mixed] = [s for s in results["per_scenario"].values() if s["expected_intent"] == "support"]
-    assert mixed["routing_pass_rate"] == 1.0
+    assert mixed["routing_pass_rate"] == 0.0  # a one-Step Plan (`support`) misses `knowledge`
     assert results["labelled_mixed"]["agreement_rate"] == 1.0
 
 

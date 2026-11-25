@@ -136,13 +136,6 @@ def test_invalid_scenarios_are_rejected_naming_the_scenario(raw, needle, tmp_pat
     assert needle in str(exc.value)
 
 
-def test_mixed_question_routed_to_any_needed_intent_passes_routing():
-    scenario = Scenario("Caixa 1 is offline, how do I set up Wi-Fi?", "cliente1988", "support", intents_needed=["support", "knowledge"])
-
-    assert check_reply({"intent": "knowledge", "answer": ""}, scenario).routing_ok is True
-    assert check_reply({"intent": "unsupported", "answer": ""}, scenario).routing_ok is False
-
-
 # Anonymous scenarios (`"user_id": null`): sent without a token
 
 
@@ -200,3 +193,45 @@ def test_dataset_has_takeover_scenarios():
     assert (False, "human", "escalator") in by_kind  # explicit request for a person
     assert (False, "support", "escalator") in by_kind  # specialist Escalation via tool
     assert (True, "human", "router") in by_kind  # anonymous: login reply
+
+
+# Plans (multi-intent orchestration): routing on the set of Plan agents
+
+
+def plan(*agents, depends=None):
+    return [
+        {"id": i, "agent": a, "sub_question": f"q{i}", "depends_on": (depends or {}).get(i, [])}
+        for i, a in enumerate(agents, 1)
+    ]
+
+
+MIXED = Scenario("Caixa 1 is offline: how do I set up Wi-Fi on that model?", "cliente1988", "support",
+                 intents_needed=["support", "knowledge"])
+SINGLE = Scenario("When will the money be deposited?", "cliente1988", "support")
+
+
+def test_mixed_scenario_routing_needs_every_needed_intent_in_the_plan():
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge")}, MIXED).routing_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support")}, MIXED).routing_ok is False
+
+
+def test_mixed_scenario_routing_accepts_a_superset_plan():
+    body = {"intent": "support", "plan": plan("support", "knowledge", "human")}
+
+    assert check_reply(body, MIXED).routing_ok is True
+
+
+def test_single_intent_scenario_routing_needs_exactly_the_expected_intent():
+    assert check_reply({"intent": "support", "plan": plan("support")}, SINGLE).routing_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge")}, SINGLE).routing_ok is False
+
+
+def test_body_without_a_plan_counts_as_a_one_step_plan_of_its_intent():
+    assert check_reply({"intent": "support"}, SINGLE).routing_ok is True
+    assert check_reply({"intent": "support"}, MIXED).routing_ok is False
+
+
+def test_plan_ok_only_for_labelled_scenarios_when_agents_equal_intents_needed():
+    assert check_reply({"intent": "support", "plan": plan("knowledge", "support")}, MIXED).plan_ok is True
+    assert check_reply({"intent": "support", "plan": plan("support", "knowledge", "human")}, MIXED).plan_ok is False
+    assert check_reply({"intent": "support", "plan": plan("support")}, SINGLE).plan_ok is None
