@@ -7,7 +7,7 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type, replan_room
+from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type, replan_room, single_step_plan
 
 log = logging.getLogger(__name__)
 
@@ -102,7 +102,7 @@ class Plan(BaseModel):
 
 def fallback_plan(message: str) -> list[PlanStep]:
     """One `knowledge` Step with the whole Message (unparseable or empty output)."""
-    return [{"id": 1, "agent": "knowledge", "sub_question": message, "depends_on": []}]
+    return single_step_plan("knowledge", message)
 
 
 def repair_plan(steps: list[Step], message: str, max_steps: int = MAX_STEPS) -> list[PlanStep]:

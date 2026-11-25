@@ -11,7 +11,7 @@ from collections.abc import Sequence
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, Field, model_validator
 
-from app.graph import LOGIN_INTENTS, Evidence, Intent
+from app.graph import LOGIN_INTENTS, Evidence, Intent, single_step_plan
 from app.observability import LogPrivacy, emit
 from app.router import INTENT_POLICY
 
@@ -138,7 +138,7 @@ def format_evidence(evidence: Sequence[Evidence]) -> str:
 
 def format_plan(plan: Sequence[dict] | None, intent: Intent) -> str:
     """One Step per line as JSON; no Plan (a single-intent graph) is one Step of `intent`."""
-    steps = plan or [{"id": 1, "agent": intent, "sub_question": "", "depends_on": []}]
+    steps = plan or single_step_plan(intent, "")
     return "\n".join(json.dumps(step, ensure_ascii=False) for step in steps)
 
 

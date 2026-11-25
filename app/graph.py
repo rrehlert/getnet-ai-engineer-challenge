@@ -70,6 +70,11 @@ class PlanStep(TypedDict):
     depends_on: list[int]  # at most one id: a Knowledge Step on a Customer Support Step
 
 
+def single_step_plan(agent: Intent, sub_question: str) -> list[PlanStep]:
+    """A one-Step Plan: `agent` on `sub_question` (usually the whole Message)."""
+    return [{"id": 1, "agent": agent, "sub_question": sub_question, "depends_on": []}]
+
+
 def plan_type(plan: list[PlanStep]) -> PlanType:
     """`single` (one Step), `dependent` (some Step depends on another), else `parallel`."""
     if len(plan) <= 1:
@@ -265,7 +270,7 @@ def _planned(route_fn: Node) -> Node:
             intent = update.get("intent")
             if intent is None:
                 raise ValueError("the Router set no Plan or Intent")
-            plan = [{"id": 1, "agent": intent, "sub_question": state["message"], "depends_on": []}]
+            plan = single_step_plan(intent, state["message"])
         return {**update, "plan": plan, "plan_type": plan_type(plan), "intent": plan[0]["agent"]}
 
     return node
