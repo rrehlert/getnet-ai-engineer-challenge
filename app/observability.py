@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import get_args
 
-from app.graph import CRITIC_NODE, LOGIN_STEP, REPLAN_NODE, SYNTHESIZER_NODE, Agent, Intent, agent_for, is_multi_step, plan_type
+from app.graph import CRITIC_NODE, LOGIN_STEP, REPLAN_NODE, SYNTHESIZER_NODE, Agent, Intent, agent_for_result, plan_type
 from app.redact import redact, redact_value
 from app.settings import MessageMode, Settings
 
@@ -108,10 +108,7 @@ def log_request(
         trace_id=trace_id,
         user_ref=ANONYMOUS if user_id is None else privacy.user_ref(user_id),
         intent=intent,
-        agent=None if intent is None else agent_for(
-            intent, anonymous=user_id is None, escalated=user_id is not None and result.get("handoff") is not None,
-            synthesized=is_multi_step(plan),
-        ),
+        agent=agent_for_result(result, user_id),
         tools=[s for s in result.get("steps", []) if s not in NOT_TOOLS],
         tokens=result.get("tokens", 0),
         latency_ms=latency_ms,

@@ -24,9 +24,8 @@ from app.graph import (
     Node,
     PlanStep,
     Source,
-    agent_for,
+    agent_for_result,
     build_graph,
-    is_multi_step,
     plan_intents,
 )
 from app.judge import FLAG_BELOW, run_judges
@@ -489,8 +488,7 @@ def create_app(
             answer=result.get("answer", ""),
             mode="bot" if brief is None else "waiting_human",
             intent=intent,
-            agent=agent_for(intent, anonymous=user_id is None, escalated=brief is not None,
-                            synthesized=is_multi_step(result.get("plan"))),
+            agent=agent_for_result(result, user_id),
             sources=result.get("sources", []),
             steps=result.get("steps", []),
             trace_id=trace_id,

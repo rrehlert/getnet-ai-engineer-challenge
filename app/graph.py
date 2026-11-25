@@ -55,6 +55,18 @@ def agent_for(intent: Intent, anonymous: bool = False, escalated: bool = False, 
     return intent
 
 
+def agent_for_result(result: dict, user_id: str | None) -> Agent | None:
+    """`agent_for` a graph result as `/chat` reports it: escalated when a Merchant's Turn has a
+    Handoff Brief, synthesized for a Plan with 2 or more Steps; None without an Intent."""
+    intent = result.get("intent")
+    if intent is None:
+        return None
+    return agent_for(
+        intent, anonymous=user_id is None, escalated=user_id is not None and result.get("handoff") is not None,
+        synthesized=is_multi_step(result.get("plan")),
+    )
+
+
 MAX_STEPS = 3  # a Plan's Steps at most (ADR 0007)
 # Intents that are always a Plan's only Step.
 ALONE_INTENTS: tuple[Intent, ...] = ("unsupported", "human")
