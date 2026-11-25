@@ -162,6 +162,10 @@ class GraphState(TypedDict):
     handoff: NotRequired[HandoffBrief]
     # Multi-step Plans only: each Step's result, by Step id (the Executor writes, the Synthesizer reads).
     step_results: NotRequired[Annotated[dict[int, StepResult], merge_step_results]]
+    # Set by the Critic: the Step ids the drafted reply leaves uncovered (unanswered or "not found").
+    uncovered: NotRequired[list[int]]
+    # Set by the Replan: the Router Agent replanned once; no second Critic or Replan.
+    replanned: NotRequired[bool]
     steps: Annotated[list[str], operator.add]
     tokens: Annotated[int, operator.add]
 
@@ -354,9 +358,85 @@ def _synthesized(synthesizer: Node) -> Node:
     return node
 
 
+CRITIC_STEP = "critic"
+REPLAN_STEP = "replan"
+
+
+def always_covered(state: GraphState) -> dict:
+    """The Critic without a model: every Step covered, so no Replan."""
+    return {"uncovered": []}
+
+
+def _criticized(critic: Node) -> Node:
+    """The Critic node: `uncovered` keeps only ids of the Plan's Steps, each once, in order."""
+
+    def node(state: GraphState) -> dict:
+        update = critic(state)
+        ids = {s["id"] for s in state.get("plan") or []}
+        uncovered = sorted({i for i in update.get("uncovered") or [] if i in ids})
+        return {**update, "uncovered": uncovered}
+
+    return node
+
+
+def escalated_steps(state: GraphState) -> list[int]:
+    """Ids of the Steps that set an `escalation_reason`."""
+    return [i for i, r in ordered_results(state) if r["escalation_reason"]]
+
+
 def _after_synthesizer(state: GraphState) -> str:
-    """After the Synthesizer: done. The Critic (ticket 04) and escalation across Steps (05) extend this."""
+    """After the Synthesizer: done after a Replan (no second Critic); done when a Step
+    escalated (ticket 05 sends this to the Escalator); otherwise the Critic."""
+    if state.get("replanned"):
+        return END
+    if escalated_steps(state):
+        return END
+    return CRITIC_STEP
+
+
+def _after_critic(state: GraphState) -> str:
+    """Gaps on the first pass → Replan; otherwise done."""
+    if state.get("uncovered") and not state.get("replanned"):
+        return REPLAN_STEP
     return END
+
+
+def no_replan(state: GraphState) -> dict:
+    """The Replan without a model: no new Steps."""
+    return {"plan": []}
+
+
+def _replanned(replanner: Node) -> Node:
+    """The Replan node: the Router Agent's new Steps for the gaps (ids 1..n, as `repair_plan`
+    gives them) join the Plan with ids continuing after the existing ones; prior Step
+    results are kept; `replanned` is set, so this runs at most once."""
+
+    def node(state: GraphState) -> dict:
+        update = replanner(state)
+        plan = list(state.get("plan") or [])
+        offset = max((s["id"] for s in plan), default=0)
+        new_steps: list[PlanStep] = []
+        for s in update.get("plan") or []:
+            if s["agent"] in ALONE_INTENTS:
+                log.warning("Replan returned a %s Step; dropped", s["agent"])
+                continue
+            new_steps.append({**s, "id": s["id"] + offset, "depends_on": [d + offset for d in s["depends_on"]]})
+        plan += new_steps
+        return {**update, "plan": plan, "plan_type": plan_type(plan), "replanned": True}
+
+    return node
+
+
+def pending_steps(state: GraphState) -> list[PlanStep]:
+    """The Plan's Steps that have no result yet."""
+    done = state.get("step_results") or {}
+    return [s for s in state.get("plan") or [] if s["id"] not in done]
+
+
+def _after_replan(state: GraphState) -> str | list[Send]:
+    """The Replan's new Steps through the Executor; none → straight to the Synthesizer."""
+    steps = pending_steps(state)
+    return _send_steps(state, steps) if steps else SYNTHESIZER_STEP
 
 
 def _next(state: GraphState) -> str | list[Send]:
@@ -406,9 +486,11 @@ def build_graph(
     support: Node,
     escalator: Node = fallback_escalator,
     synthesizer: Node = fallback_synthesizer,
+    critic: Node = always_covered,
+    replanner: Node = no_replan,
 ):
-    """Compile the graph. Inject fakes for any node in tests; `escalator` and `synthesizer`
-    default to their model-free fallbacks."""
+    """Compile the graph. Inject fakes for any node in tests; `escalator`, `synthesizer`,
+    `critic` (always covered) and `replanner` (no new Steps) default to model-free fallbacks."""
     knowledge, support = _never_empty(knowledge), _never_empty(support)
     builder = StateGraph(GraphState)
     builder.add_node("router", _planned(route_fn))
@@ -418,6 +500,8 @@ def build_graph(
     builder.add_node(ESCALATOR_STEP, escalator)
     builder.add_node(STEP_NODE, _step_node({"knowledge": knowledge, "support": support}), input_schema=StepTask)
     builder.add_node(SYNTHESIZER_STEP, _synthesized(synthesizer))
+    builder.add_node(CRITIC_STEP, _criticized(critic))
+    builder.add_node(REPLAN_STEP, _replanned(replanner))
 
     builder.add_edge(START, "router")
     builder.add_conditional_edges(
@@ -437,5 +521,7 @@ def build_graph(
         builder.add_conditional_edges(specialist, _after_specialist, {ESCALATOR_STEP: ESCALATOR_STEP, END: END})
     builder.add_edge(ESCALATOR_STEP, END)
     builder.add_edge(STEP_NODE, SYNTHESIZER_STEP)
-    builder.add_conditional_edges(SYNTHESIZER_STEP, _after_synthesizer, {END: END})
+    builder.add_conditional_edges(SYNTHESIZER_STEP, _after_synthesizer, {CRITIC_STEP: CRITIC_STEP, END: END})
+    builder.add_conditional_edges(CRITIC_STEP, _after_critic, {REPLAN_STEP: REPLAN_STEP, END: END})
+    builder.add_conditional_edges(REPLAN_STEP, _after_replan, {STEP_NODE: STEP_NODE, SYNTHESIZER_STEP: SYNTHESIZER_STEP})
     return builder.compile()
