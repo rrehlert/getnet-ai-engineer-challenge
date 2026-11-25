@@ -99,6 +99,23 @@ def test_a_replan_never_happens_twice_even_if_a_gap_remains():
     assert [s["id"] for s in result["plan"]] == [1, 2, 3, 4]
 
 
+def test_a_dependent_replan_step_waits_for_its_new_dependency():
+    def replanner(state):
+        return {"plan": [{"id": 1, "agent": "support", "sub_question": "Caixa 1 model?", "depends_on": []},
+                         {"id": 2, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": [1]}]}
+
+    knowledge = fake_specialist("knowledge")
+
+    result = run(CountingRoute(*TWO_STEPS), FakeCritic([2]), replanner, knowledge=knowledge)
+
+    assert result["plan"][2:] == [
+        {"id": 3, "agent": "support", "sub_question": "Caixa 1 model?", "depends_on": []},
+        {"id": 4, "agent": "knowledge", "sub_question": "Wi-Fi on it?", "depends_on": [3]},
+    ]
+    assert set(result["step_results"]) == {1, 2, 3, 4}
+    assert "support: Caixa 1 model?" in knowledge.calls[-1]["message"] + str(knowledge.calls[-1])
+
+
 def test_a_one_step_plan_never_calls_the_critic():
     critic = FakeCritic([1])
 
