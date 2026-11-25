@@ -340,6 +340,9 @@ def _synthesized(synthesizer: Node) -> Node:
     def node(state: GraphState) -> dict:
         results = [r for _, r in ordered_results(state)]
         update = synthesizer(state)
+        if not (update.get("answer") or "").strip():
+            log.warning("Synthesizer gave no reply; joining the Step answers")
+            update = {**update, "answer": joined_answers(state)}
         return {
             **update,
             "sources": dedup_sources(s for r in results for s in r["sources"]),

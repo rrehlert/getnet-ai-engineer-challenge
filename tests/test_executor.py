@@ -108,6 +108,28 @@ def test_the_same_agent_twice_runs_twice():
     }
 
 
+def test_an_empty_synthesized_reply_falls_back_to_the_step_answers_joined(caplog):
+    result = run(plan_route(("support", "offline?"), ("knowledge", "wifi?")), synthesizer=FakeSynthesizer(answer=" "))
+
+    assert result["answer"] == "support: offline?\n\nknowledge: wifi?"
+    assert "Synthesizer" in caplog.text
+
+
+def test_an_anonymous_mixed_plan_gets_the_login_reply_for_the_support_step_only():
+    from app.graph import LOGIN_REPLY
+
+    support, synth = fake_specialist("support"), FakeSynthesizer()
+
+    result = run(plan_route(("support", "offline?"), ("knowledge", "wifi?")), support=support, synthesizer=synth,
+                 user_id=None)
+
+    assert support.calls == []
+    slots = synth.seen[0]["step_results"]
+    assert slots[1]["answer"] == LOGIN_REPLY and slots[1]["steps"] == ["login"]
+    assert slots[2]["answer"] == "knowledge: wifi?"
+    assert result["answer"] == "the one reply"
+
+
 def test_a_one_step_plan_never_calls_the_synthesizer():
     synth = FakeSynthesizer()
 
