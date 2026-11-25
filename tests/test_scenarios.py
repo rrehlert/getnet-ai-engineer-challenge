@@ -247,6 +247,25 @@ def test_body_without_a_plan_counts_as_a_one_step_plan_of_its_intent():
     assert check_reply({"intent": "support"}, MIXED).routing_ok is False
 
 
+def test_plan_lines_show_plan_type_and_each_step():
+    from scripts.scenarios import plan_lines
+
+    body = {"intent": "support", "plan_type": "dependent", "replanned": True,
+            "plan": plan("support", "knowledge", depends={2: [1]})}
+
+    lines = plan_lines(body)
+
+    assert lines[0] == "plan: dependent · replanned"
+    assert lines[1] == "  [1] support: q1"
+    assert lines[2] == "  [2] knowledge: q2 (after 1)"
+
+
+def test_plan_lines_for_a_body_without_a_plan():
+    from scripts.scenarios import plan_lines
+
+    assert plan_lines({"intent": "knowledge"}) == ["plan: single", "  [1] knowledge"]
+
+
 def test_plan_ok_only_for_labelled_scenarios_when_agents_equal_intents_needed():
     assert check_reply({"intent": "support", "plan": plan("knowledge", "support")}, MIXED).plan_ok is True
     assert check_reply({"intent": "support", "plan": plan("support", "knowledge", "human")}, MIXED).plan_ok is False

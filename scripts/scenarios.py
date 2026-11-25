@@ -5,8 +5,8 @@ BASE_URL defaults to $API_BASE_URL, then http://localhost:8000.
 Logs in as each scenario's user id via `POST /dev/login` (needs `DEMO_LOGIN=true`, as in compose)
 and sends the token; the Merchant comes only from the token. Anonymous scenarios
 (`"user_id": null`) are sent without a token.
-Prints intent, agent, answer and Sources per scenario, then routing accuracy (Intent, and
-`agent` where the scenario declares one) and
+Prints intent, agent, the Plan, answer and Sources per scenario, then routing accuracy (the
+Plan's agents cover the needed Intents, and `agent` where the scenario declares one) and
 fact accuracy (expected facts in the reply) as separate totals, listing missing facts.
 Exits non-zero if either is below 100%.
 """
@@ -61,6 +61,19 @@ def plan_type_of(body: dict) -> str:
 
 def plan_agents(body: dict) -> set[str]:
     return {step.get("agent") for step in plan_of(body)}
+
+
+def plan_lines(body: dict) -> list[str]:
+    """The Plan for the live smoke output: its type (and Replan), then one line per Step."""
+    lines = [f"plan: {plan_type_of(body)}" + (" · replanned" if body.get("replanned") else "")]
+    for step in plan_of(body):
+        line = f"  [{step.get('id')}] {step.get('agent')}"
+        if step.get("sub_question"):
+            line += f": {step['sub_question']}"
+        if step.get("depends_on"):
+            line += f" (after {', '.join(str(d) for d in step['depends_on'])})"
+        lines.append(line)
+    return lines
 
 
 def check_reply(body: dict, scenario: Scenario) -> CheckResult:
@@ -195,6 +208,8 @@ def main() -> int:
         facts_mark = {True: "✓", False: "✗", None: "-"}[result.facts_ok]
         print(f"routing {'✓' if result.routing_ok else '✗'} facts {facts_mark} [{i}] ({scenario.user_id or 'anonymous'}) {scenario.message}")
         print(f"    HTTP {status} · intent={body.get('intent')} (expected {scenario.intent}) · agent={body.get('agent')}")
+        for line in plan_lines(body):
+            print(f"    {line}")
         print(f"    steps: {body.get('steps')} · trace_id: {body.get('trace_id')}")
         print(f"    answer: {body.get('answer') or body.get('error')}")
         for source in body.get("sources") or []:
