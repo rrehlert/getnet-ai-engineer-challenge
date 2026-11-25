@@ -351,3 +351,19 @@ Done (clock started 16:07:39, tag `improve-s6-start` on `8e114d4`):
 | Time | Commit | What |
 |---|---|---|
 | 16:07:39 | — | Clock start; diary: session 6 row, plan row `multi-intent-orchestration` |
+| 16:08–16:37 | — | Grilling (Q1–Q23, below) |
+| 16:39:15 | `6612fc1` | ADR 0007 (planned graph, one bounded Replan vs supervisor loop); Glossary: Agent rule, Plan, Step, Executor, Synthesizer, Critic, Replan |
+| 16:40:52 | `1ed23cd` | Spec + tickets 01–07 |
+
+Decisions (grilling):
+
+- Dependent Step in scope: Customer Support → Knowledge only, one link. The dependent Knowledge Step searches the Corpus only (no web tool, enforced in code). It gets Support's answer text, not raw Evidence, and still runs if its dependency failed.
+- Plan: at most 3 Steps, the same agent allowed twice. `unsupported`/`human` only as a Plan's only Step. Invalid Plans are repaired, never fail. Each Step sees the history + its sub-question.
+- Critic: its own structured call (not self-graded by the Synthesizer), only for Plans with 2 or more Steps and no escalation. "Not found" counts as uncovered. Replan = the Router Agent again, for the gaps only, at most once. The Synthesizer then states what is missing; no second Critic.
+- One Step escalates: answer the other parts, then transfer. The Escalator sees all Steps.
+- `/chat` keeps `intent` (primary = first Step's) and `agent` (`router` for a synthesized reply), and adds `intents` and `plan`. The Turn stores the primary Intent. `sub_question` follows `LOG_MESSAGES`.
+- Anonymous mixed question: the login text for the account part, the Knowledge part answered.
+- `LLM_MODEL` for every node, no `ROUTER_MODEL`. Synthesizer and Critic are model nodes of the Router Agent's workflow, not Agents (rule: an Agent's model chooses actions or control flow).
+- The route Judge scores the Plan. `routing_ok` = Plan agents ⊇ needed Intents. Plan accuracy = equality.
+- Success thresholds, fixed before the re-run: Mixed incomplete ≤ 40%; single-Step facts ≥ baseline −5pp and routing 100%; plan accuracy ≥ 90%.
+- Execution: implementer subagents in worktrees, `--no-ff` into `multi-intent-orchestration`; 07 (live check, eval) with the human at the keyboard.
