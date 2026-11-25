@@ -117,3 +117,28 @@ def test_an_anonymous_mixed_plan_never_escalates():
     assert escalator.states == []
     assert "handoff" not in result
     assert all(not r["escalation_reason"] for r in result["step_results"].values())
+
+
+def test_the_escalator_agent_sees_each_steps_sub_question_and_the_reply_already_given():
+    from app.escalator import make_escalator
+    from tests.test_escalation import FakeStructuredModel, escalator_output
+
+    model = FakeStructuredModel(escalator_output())
+    run(escalator=make_escalator(model))
+
+    text = "\n".join(str(m.content) for m in model.seen)
+    for expected in (
+        "Why is Caixa 1 offline?", "How do I set up Wi-Fi?", "Wi-Fi: open Settings > Network.",
+        "terminal blocked; needs a replacement", "Caixa 1: blocked", "knowledge evidence for How do I set up Wi-Fi?",
+    ):
+        assert expected in text
+
+
+def test_a_single_step_escalation_never_shows_the_discarded_draft_to_the_escalator_agent():
+    from app.escalator import make_escalator
+    from tests.test_escalation import ESCALATION_STATE, FakeStructuredModel, escalator_output
+
+    model = FakeStructuredModel(escalator_output())
+    make_escalator(model)({**ESCALATION_STATE, "answer": "draft that must never be sent"})
+
+    assert "draft that must never be sent" not in "\n".join(str(m.content) for m in model.seen)
