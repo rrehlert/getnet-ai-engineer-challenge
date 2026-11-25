@@ -48,6 +48,7 @@ def test_waiting_or_human_mode_keeps_the_message_for_the_operator_without_runnin
     body = response.json()
     assert (body["answer"], body["mode"], body["intent"], body["agent"]) == ("", mode, None, None)
     assert (body["sources"], body["steps"], body["conversation_id"]) == ([], [], cid)
+    assert (body["intents"], body["plan"]) == ([], [])
     last = store.turns(cid)[-1]
     assert (last.role, last.content, last.intent) == ("user", "ainda estou esperando", None)
     assert len(store.turns(cid)) == 3

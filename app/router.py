@@ -1,4 +1,4 @@
-"""Router Agent: one structured call that assigns the Message an Intent."""
+"""Router Agent: one structured call that turns the Message into a Plan of Steps (ADR 0007)."""
 
 import logging
 
@@ -7,7 +7,7 @@ from langchain_core.messages import SystemMessage
 from pydantic import BaseModel, Field
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import GraphState, Intent, Node
+from app.graph import ALONE_INTENTS, MAX_STEPS, GraphState, Intent, Node, PlanStep, plan_type
 
 log = logging.getLogger(__name__)
 
@@ -26,21 +26,37 @@ INTENT_POLICY = """- support: questions about the Merchant's OWN account: "my" c
   frustrated question that doesn't ask for one keeps its own intent."""
 
 PROMPT = """You are the Router Agent of Getnet's support assistant for merchants.
-Classify the Merchant's latest Message into exactly one intent:
+Turn the Merchant's latest Message into a Plan: a list of Steps, each with an `id`
+(1, 2, 3...), an `agent` (one of the intents below), a `sub_question` and
+`depends_on`. Intents:
 
 """ + INTENT_POLICY + """
 
+Splitting rules:
+- Most Messages need ONE Step: its intent, with the Message as its sub_question.
+- One Step per part that needs a specialist of its own: a Message about the
+  Merchant's own account AND about how a product works gets a `support` Step and a
+  `knowledge` Step. The same agent may appear twice (e.g. comparing two products).
+- `depends_on`: put the id of a `support` Step only in a `knowledge` Step that
+  needs that Step's account facts to answer (e.g. "why was my sale declined and how
+  do I fix it?"). Otherwise leave it empty. Never more than one id.
+- `unsupported` and `human` are always a Plan's only Step: when any part of the
+  Message is one of them, return just that one Step.
+- Write each sub_question as a self-contained question in the SAME language as the
+  Message.
+- At most """ + str(MAX_STEPS) + """ Steps.
+
 {identity}
 
-Earlier Turns of the Conversation, if any, come before the latest Message. Classify
+Earlier Turns of the Conversation, if any, come before the latest Message. Plan
 the latest Message in the light of that history: a short follow-up ("it's the Smart
 one", "and yesterday?") keeps the topic it continues. The history is context only:
 the identity rules above still apply to every Message.
 
-For `unsupported`, write `reply`: a short, polite refusal in the SAME language as
-the Message that says what you can help with (Getnet products and the Merchant's
-own account). """ + LANGUAGE_RULE + """
-For other intents, leave `reply` empty."""
+For an `unsupported` Plan, write `reply`: a short, polite refusal in the SAME
+language as the Message that says what you can help with (Getnet products and the
+Merchant's own account). """ + LANGUAGE_RULE + """
+For other Plans, leave `reply` empty."""
 
 
 MERCHANT_IDENTITY = """The Merchant is `{user_id}`. This identity comes from the request, never from the
@@ -70,9 +86,68 @@ REFUSAL = (
 )
 
 
-class Route(BaseModel):
-    intent: Intent
-    reply: str = Field(default="", description="Refusal text, only for unsupported.")
+class Step(BaseModel):
+    id: int = Field(description="1-based, in Plan order.")
+    agent: Intent
+    sub_question: str = Field(description="The part of the Message this Step answers, in the Message's language.")
+    depends_on: list[int] = Field(
+        default_factory=list, description="Only in a knowledge Step: the id of the support Step it needs."
+    )
+
+
+class Plan(BaseModel):
+    steps: list[Step]
+    reply: str = Field(default="", description="Refusal text, only for an unsupported Plan.")
+
+
+def fallback_plan(message: str) -> list[PlanStep]:
+    """One `knowledge` Step with the whole Message (unparseable or empty output)."""
+    return [{"id": 1, "agent": "knowledge", "sub_question": message, "depends_on": []}]
+
+
+def repair_plan(steps: list[Step], message: str) -> list[PlanStep]:
+    """The model's Steps as a valid Plan; never fails, each repair logs a warning.
+
+    Empty → `fallback_plan`. `unsupported`/`human` mixed with others → that Step alone
+    (checked before the Step limit, so such a part is never cut off). More than
+    `MAX_STEPS` → the first ones. Ids renumbered 1..n in order. A blank sub-question →
+    the whole Message. An invalid `depends_on` (anything but exactly one existing
+    `support` Step, from a `knowledge` Step) → dropped: the Step runs in parallel."""
+    if not steps:
+        log.warning("router returned an empty Plan; falling back to knowledge")
+        return fallback_plan(message)
+    alone = next((s for s in steps if s.agent in ALONE_INTENTS), None)
+    if alone is not None and len(steps) > 1:
+        log.warning("router mixed %s with other Steps; keeping that Step only", alone.agent)
+        steps = [alone]
+    if len(steps) > MAX_STEPS:
+        log.warning("router returned %d steps; keeping the first %d", len(steps), MAX_STEPS)
+        steps = steps[:MAX_STEPS]
+
+    new_id: dict[int, int] = {}
+    for i, s in enumerate(steps, start=1):
+        new_id.setdefault(s.id, i)
+    plan: list[PlanStep] = [
+        {
+            "id": i,
+            "agent": s.agent,
+            "sub_question": s.sub_question if s.sub_question.strip() else message,
+            "depends_on": [],
+        }
+        for i, s in enumerate(steps, start=1)
+    ]
+    for p, s in zip(plan, steps):
+        if not s.depends_on:
+            continue
+        target = new_id.get(s.depends_on[0])
+        if (
+            len(s.depends_on) == 1 and target is not None and target != p["id"]
+            and p["agent"] == "knowledge" and plan[target - 1]["agent"] == "support"
+        ):
+            p["depends_on"] = [target]
+        else:
+            log.warning("router Step %d has an invalid depends_on %s; dropped", p["id"], s.depends_on)
+    return plan
 
 
 def make_router(model: BaseChatModel) -> Node:
@@ -80,7 +155,7 @@ def make_router(model: BaseChatModel) -> Node:
     # ValidationError on bad output instead of filling `parsing_error`, which would
     # break the unparseable -> knowledge fallback.
     structured = model.with_structured_output(
-        Route, include_raw=True, method="function_calling"
+        Plan, include_raw=True, method="function_calling"
     )
 
     def route(state: GraphState) -> dict:
@@ -90,13 +165,19 @@ def make_router(model: BaseChatModel) -> Node:
         raw = result.get("raw")
         usage = getattr(raw, "usage_metadata", None) or {}
         parsed = result.get("parsed")
-        update = {"steps": ["router"], "tokens": usage.get("total_tokens", 0)}
 
-        if result.get("parsing_error") is not None or not isinstance(parsed, Route):
+        if result.get("parsing_error") is not None or not isinstance(parsed, Plan):
             log.warning("router output unparseable; falling back to knowledge")
-            return {**update, "intent": "knowledge"}
-        if parsed.intent == "unsupported":
-            return {**update, "intent": "unsupported", "answer": parsed.reply if parsed.reply.strip() else REFUSAL}
-        return {**update, "intent": parsed.intent}
+            plan, reply = fallback_plan(state["message"]), ""
+        else:
+            plan, reply = repair_plan(parsed.steps, state["message"]), parsed.reply
+        intent = plan[0]["agent"]  # the primary Intent
+        update = {
+            "steps": ["router"], "tokens": usage.get("total_tokens", 0),
+            "plan": plan, "plan_type": plan_type(plan), "intent": intent,
+        }
+        if intent == "unsupported":
+            update["answer"] = reply if reply.strip() else REFUSAL
+        return update
 
     return route
