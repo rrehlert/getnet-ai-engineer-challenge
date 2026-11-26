@@ -344,6 +344,7 @@ def _judge(judge_model: Any, privacy: LogPrivacy, record: Record) -> dict:
         user_id=record["user_id"],
         handoff=record["handoff"],
         plan=record["plan"],
+        today=date.fromisoformat(record["today"]),
     )
     return {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
 
