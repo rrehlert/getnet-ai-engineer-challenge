@@ -188,6 +188,8 @@ class GraphState(TypedDict):
     uncovered: NotRequired[list[int]]
     # Set by the Replan: the Router Agent replanned once; no second Critic or Replan.
     replanned: NotRequired[bool]
+    # Set by the Synthesizer: how many Customer Support facts its reply left out (a logged signal).
+    synth_dropped_facts: NotRequired[int]
     steps: Annotated[list[str], operator.add]
     tokens: Annotated[int, operator.add]
 
