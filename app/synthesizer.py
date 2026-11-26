@@ -12,7 +12,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
 
 from app.agents import LANGUAGE_RULE, conversation_messages
-from app.graph import SYNTHESIZER_NODE, GraphState, Node, ordered_results
+from app.graph import SYNTHESIZER_NODE, GraphState, Node, StepResult, ordered_results
 
 log = logging.getLogger(__name__)
 
@@ -24,8 +24,14 @@ Rules:
 - Use only what the answers below say. Add no facts of your own: no amounts, dates, codes,
   steps, product details or links that aren't in the answers.
 - Keep every useful detail of each answer, in a natural order; don't repeat greetings or sign-offs.
+- Keep every concrete fact from the Customer Support part (amounts, dates, statuses, signal,
+  battery, codes, hints). Shorten wording, never drop facts. Put the Merchant-specific
+  diagnosis before the general procedure, and adapt the procedure to it
+  (e.g. "your machine only supports 2.4 GHz").
 - If one or more parts couldn't be found or answered, say so once, in one plain statement
-  naming those parts, instead of one "not found" per part.{missing}
+  naming those parts, instead of one "not found" per part.
+- A part marked "handed over to a person" is not unanswered: don't say you couldn't find or
+  answer it, and leave it out; a transfer message to a person is added after your reply.{missing}
 - Reply in the SAME language as the Merchant's latest Message, whatever the language of the answers. """ + LANGUAGE_RULE + """
 
 The parts and their answers:
@@ -48,9 +54,19 @@ def system_prompt(state: GraphState) -> str:
 def format_parts(state: GraphState) -> str:
     """Each Step's sub-question and answer, in Step order."""
     return "\n\n".join(
-        f"Part {step_id} ({r['agent']}): {r['sub_question']}\nAnswer: {r['answer'].strip() or '(no answer)'}"
+        f"Part {step_id} ({r['agent']}): {r['sub_question']}\nAnswer: {part_answer(r)}"
         for step_id, r in ordered_results(state)
     )
+
+
+HANDED_OVER = "(handed over to a person: a transfer message follows your reply)"
+
+
+def part_answer(result: StepResult) -> str:
+    """A Step's answer as the prompt shows it: an escalated Step is handed over, not unanswered."""
+    if result["escalation_reason"]:
+        return HANDED_OVER
+    return result["answer"].strip() or "(no answer)"
 
 
 def make_synthesizer(model: BaseChatModel) -> Node:

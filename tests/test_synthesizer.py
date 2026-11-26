@@ -82,3 +82,36 @@ def test_an_empty_model_reply_is_no_reply():
 
     assert update["answer"] == ""
     assert update["tokens"] == 11
+
+
+def test_the_prompt_keeps_every_support_fact_and_puts_the_diagnosis_before_the_procedure():
+    # A scripted fake can't judge quality: this checks the rules reach the model.
+    model = FakeChatModel()
+
+    make_synthesizer(model)(STATE)
+
+    text = model.seen[0][0].text
+    assert "Keep every concrete fact from the Customer Support part" in text
+    for kind in ("amounts", "dates", "statuses", "signal", "battery", "codes", "hints"):
+        assert kind in text
+    assert "never drop facts" in text
+    assert "diagnosis before the general procedure" in text
+    assert "only supports 2.4 GHz" in text
+
+
+ESCALATED = {**STATE, "step_results": {
+    1: {**STATE["step_results"][1], "answer": "", "escalation_reason": "terminal blocked"},
+    2: STATE["step_results"][2],
+}}
+
+
+def test_an_escalated_part_is_marked_as_handed_over_not_as_unanswered():
+    model = FakeChatModel()
+
+    make_synthesizer(model)(ESCALATED)
+
+    text = model.seen[0][0].text
+    part_1 = text[text.index("Part 1"):text.index("Part 2")]
+    assert "(no answer)" not in part_1
+    assert "handed over to a person" in part_1
+    assert "don't say you couldn't find" in text
