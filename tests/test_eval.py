@@ -1,6 +1,6 @@
 import itertools
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import openai
@@ -14,6 +14,7 @@ from scripts.eval import (
     format_comparison,
     format_summary,
     mixed_stats,
+    rejudge,
     report,
     run_eval,
     success_checks,
@@ -799,3 +800,111 @@ def test_report_prints_success_thresholds_with_pass_fail(tmp_path):
     assert any("single-Step facts" in line and "PASS" in line for line in lines)
     assert any("single-Step routing" in line and "PASS" in line for line in lines)
     assert any("plan accuracy" in line and "≥90%" in line and "PASS" in line for line in lines)
+
+
+# --- Records keep Evidence; re-judge mode ---
+
+
+class EvidenceGraph:
+    """A graph result with Evidence over the Judge cap, Sources and a Handoff Brief."""
+
+    def invoke(self, state):
+        if "Get Smart" in state["message"]:
+            return {"intent": "knowledge", "answer": "Get Smart has a touchscreen.", "tokens": 5,
+                    "sources": ["https://getnet.example/smart"],
+                    "evidence": [{"tool": "search_corpus", "content": "x" * 7000}]}
+        return {"intent": "support", "answer": "Offline.", "tokens": 5,
+                "evidence": [{"tool": "get_terminals", "content": "Caixa 1 offline"}],
+                "handoff": {"summary": "terminal offline"}}
+
+
+def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=EvidenceGraph(), runs=1, today=lambda: date(2026, 11, 11))
+
+    product, account = results["runs"]
+    assert product["evidence"] == [{"tool": "search_corpus", "content": "x" * 7000}]  # uncapped
+    assert product["sources"] == ["https://getnet.example/smart"]
+    assert product["user_id"] == "cliente1988" and product["handoff"] is None
+    assert product["today"] == "2026-11-11"
+    assert product["evidence_chars"] > 7000 and product["evidence_truncated"] is True
+    assert account["handoff"] == {"summary": "terminal offline"}
+    assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
+
+
+def test_metadata_carries_the_judge_prompt_hash_which_changes_with_a_rubric(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    _, results = run_eval_with(tmp_path, runs=1)
+    before = results["metadata"]["judge_prompt_sha256"]
+    monkeypatch.setitem(judge_module.ANSWER_RUBRICS, "knowledge", "A different rubric.")
+
+    assert len(before) == 64
+    assert judge_module.judge_prompt_sha256() != before
+
+
+def test_comparison_warns_when_the_judge_prompts_differ():
+    text = format_comparison(results_of([record()], judge_prompt_sha256="new"), results_of([record()]))
+
+    assert "WARNING: judge_prompt_sha256 differs" in text
+
+
+def stored(scenario, answer, *, error=None, scores=None, **inputs):
+    """A record as a results file stores it, with the Judges' inputs."""
+    return record(scenario, scores=scores or {"route": 0.1, "answer": 0.1}, error=error) | {
+        "index": 1, "run": 1, "answer": None if error else answer, "plan": None, "user_id": "cliente1988", "sources": [],
+        "evidence": [], "evidence_chars": 0, "evidence_truncated": False, "handoff": None, "today": "2026-11-11",
+        **inputs,
+    }
+
+
+def results_file(tmp_path, records):
+    results = results_of(records, judge_prompt_sha256="old", eval_runs=1)
+    results["retrieval"] = {"recall_at_4": 0.9}
+    path = tmp_path / "20261110T000000Z.json"
+    path.write_text(json.dumps(results))
+    return path
+
+
+def test_rejudge_rescores_stored_replies_without_the_graph(tmp_path, monkeypatch):
+    import scripts.eval as eval_module
+
+    seen = []
+    real = eval_module.run_judges
+
+    def spy(model, **kwargs):
+        seen.append(kwargs)
+        return real(model, **kwargs)
+
+    monkeypatch.setattr(eval_module, "run_judges", spy)
+    evidence = [{"tool": "search_corpus", "content": "Get Smart: touchscreen"}]
+    source = results_file(tmp_path, [
+        stored("01", "Get Smart has a touchscreen.", evidence=evidence, sources=["s1"], plan=DEPENDENT_PLAN),
+        stored("02", None, error="rate_limited", scores={}),
+    ])
+
+    path = rejudge(source, judge_model=judge_model(), judge_model_name="openai:judge2",
+                   out_dir=tmp_path / "results", now=NOW)
+
+    results = json.loads(path.read_text())
+    answered, failed = results["runs"]
+    assert answered["verdicts"]["route"]["score"] == 1.0 and answered["verdicts"]["answer"]["score"] == 0.5
+    assert answered["verdicts"]["coverage"]["fully_answered"] is False
+    assert failed["verdicts"] == {} and failed["error"] == "rate_limited"
+    [inputs] = seen  # the failed run is not judged
+    assert inputs["evidence"] == evidence and inputs["sources"] == ["s1"] and inputs["plan"] == DEPENDENT_PLAN
+    assert inputs["message"] == "message 01" and inputs["user_id"] == "cliente1988"
+    assert results["overall"]["judges"]["route"]["mean"] == 1.0  # aggregates recomputed
+    meta = results["metadata"]
+    assert meta["rejudged_from"] == str(source)
+    assert meta["judge_model"] == "openai:judge2" and meta["judge_prompt_sha256"] != "old"
+    assert meta["reply_model"] == "openai:reply" and meta["dataset_sha256"] == "abc"
+    assert results["retrieval"] == {"recall_at_4": 0.9}
+    assert path == tmp_path / "results" / "20261111T203005Z.json"
+
+
+def test_rejudge_refuses_a_results_file_without_stored_evidence(tmp_path):
+    old = record("01", scores={"route": 1.0}) | {"answer": "a", "plan": None}
+    source = results_file(tmp_path, [old])
+
+    with pytest.raises(ValueError, match="Evidence"):
+        rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
