@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.calibrate import cohen_kappa
+from scripts.calibrate import agreement, cohen_kappa
 
 
 def test_kappa_is_one_on_perfect_agreement():
@@ -26,3 +26,94 @@ def test_kappa_on_a_worked_example():
 def test_kappa_is_undefined_when_both_raters_use_one_label():
     assert cohen_kappa(["pass", "pass"], ["pass", "pass"]) is None
     assert cohen_kappa([], []) is None
+
+
+def run(scenario, run_no=1, *, answer_score, reason="judge reason", error=None, **extra):
+    """A run record as the eval runner writes it (only the fields calibration reads)."""
+    return {
+        "scenario": scenario,
+        "run": run_no,
+        "message": f"message {scenario}",
+        "intent": "knowledge",
+        "answer": f"reply {scenario}",
+        "error": error,
+        "verdicts": {} if error else {"answer": {"score": answer_score, "reason": reason}},
+        **extra,
+    }
+
+
+def label(item_id, grounded, score, labeller="ana", claims=(), note="human note"):
+    return {
+        "id": item_id,
+        "labeller": labeller,
+        "grounded": grounded,
+        "score": score,
+        "unsupported_claims": list(claims),
+        "note": note,
+    }
+
+
+def test_agreement_joins_judge_verdicts_with_labels():
+    # Judge pass = answer score >= 0.7.
+    results = {
+        "runs": [
+            run("a", answer_score=1.0),  # both pass
+            run("b", answer_score=0.0),  # both fail
+            run("c", answer_score=0.75, reason="all claims supported"),  # false pass
+            run("d", answer_score=0.5, reason="omits the fee"),  # false fail
+            run("e", answer_score=0.9),  # not labelled: left out
+        ]
+    }
+    labels = [
+        label("a.1", "pass", 1),
+        label("b.1", "fail", 0),
+        label("c.1", "fail", 0.25, claims=["fee is R$ 10"], note="fee not in Evidence"),
+        label("d.1", "pass", 0.75),
+    ]
+    stats = agreement(results, labels)
+    assert stats["items"] == 4
+    assert stats["raw_agreement"] == 0.5
+    assert stats["kappa"] == 0.0
+    assert stats["confusion"] == {
+        "judge_pass_human_pass": 1,
+        "judge_pass_human_fail": 1,
+        "judge_fail_human_pass": 1,
+        "judge_fail_human_fail": 1,
+    }
+    # False-pass: share of human fails the Judge passed; false-fail: share of human passes it failed.
+    assert stats["false_pass_rate"] == 0.5
+    assert stats["false_fail_rate"] == 0.5
+    assert [d["id"] for d in stats["disagreements"]] == ["c.1", "d.1"]
+    false_pass = stats["disagreements"][0]
+    assert false_pass["judge_score"] == 0.75
+    assert false_pass["judge_reason"] == "all claims supported"
+    assert false_pass["human_score"] == 0.25
+    assert false_pass["human_note"] == "fee not in Evidence"
+    assert false_pass["unsupported_claims"] == ["fee is R$ 10"]
+
+
+def test_agreement_rates_when_the_judge_matches_the_human():
+    results = {"runs": [run("a", answer_score=0.7), run("b", answer_score=0.69)]}
+    stats = agreement(results, [label("a.1", "pass", 1), label("b.1", "fail", 0.5)])
+    assert stats["kappa"] == 1.0
+    assert stats["raw_agreement"] == 1.0
+    assert stats["false_pass_rate"] == 0.0
+    assert stats["false_fail_rate"] == 0.0
+    assert stats["disagreements"] == []
+
+
+def test_agreement_spearman_on_graded_scores():
+    results = {"runs": [run("a", answer_score=0.2), run("b", answer_score=0.5), run("c", answer_score=0.9)]}
+    same_order = [label("a.1", "fail", 0), label("b.1", "fail", 0.5), label("c.1", "pass", 1)]
+    reversed_order = [label("a.1", "pass", 1), label("b.1", "fail", 0.5), label("c.1", "fail", 0)]
+    assert agreement(results, same_order)["spearman"] == pytest.approx(1.0)
+    assert agreement(results, reversed_order)["spearman"] == pytest.approx(-1.0)
+
+
+def test_agreement_skips_unjudged_runs_and_unknown_ids():
+    results = {"runs": [run("a", answer_score=1.0), run("b", answer_score=None, error="rate_limited")]}
+    stats = agreement(results, [label("a.1", "pass", 1), label("b.1", "fail", 0), label("zz.9", "pass", 1)])
+    assert stats["items"] == 1
+    assert stats["unmatched"] == ["b.1", "zz.9"]
+    # No human fail among the matched items: the false-pass rate is undefined.
+    assert stats["false_pass_rate"] is None
