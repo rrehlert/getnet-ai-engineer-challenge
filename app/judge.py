@@ -126,11 +126,20 @@ answered, lower the more of the Message is left unanswered."""
 )
 
 
+def _evidence_text(evidence: Sequence[Evidence]) -> str:
+    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+
+
+def evidence_chars(evidence: Sequence[Evidence]) -> int:
+    """Characters of Evidence the `answer` Judge would see before the cap (above `EVIDENCE_CAP`: truncated)."""
+    return len(_evidence_text(evidence))
+
+
 def format_evidence(evidence: Sequence[Evidence]) -> str:
     """Evidence items in order, cut at `EVIDENCE_CAP` characters in total with a marker."""
     if not evidence:
         return "(none)"
-    text = "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+    text = _evidence_text(evidence)
     if len(text) <= EVIDENCE_CAP:
         return text
     return text[:EVIDENCE_CAP] + f"\n[Evidence truncated: {len(text) - EVIDENCE_CAP} more characters cut]"

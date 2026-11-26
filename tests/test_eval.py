@@ -1,6 +1,6 @@
 import itertools
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 import httpx
 import openai
@@ -761,3 +761,32 @@ def test_report_prints_success_thresholds_with_pass_fail(tmp_path):
     assert any("single-Step facts" in line and "PASS" in line for line in lines)
     assert any("single-Step routing" in line and "PASS" in line for line in lines)
     assert any("plan accuracy" in line and "≥90%" in line and "PASS" in line for line in lines)
+
+
+# --- Records keep Evidence; re-judge mode ---
+
+
+class EvidenceGraph:
+    """A graph result with Evidence over the Judge cap, Sources and a Handoff Brief."""
+
+    def invoke(self, state):
+        if "Get Smart" in state["message"]:
+            return {"intent": "knowledge", "answer": "Get Smart has a touchscreen.", "tokens": 5,
+                    "sources": ["https://getnet.example/smart"],
+                    "evidence": [{"tool": "search_corpus", "content": "x" * 7000}]}
+        return {"intent": "support", "answer": "Offline.", "tokens": 5,
+                "evidence": [{"tool": "get_terminals", "content": "Caixa 1 offline"}],
+                "handoff": {"summary": "terminal offline"}}
+
+
+def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=EvidenceGraph(), runs=1, today=lambda: date(2026, 11, 11))
+
+    product, account = results["runs"]
+    assert product["evidence"] == [{"tool": "search_corpus", "content": "x" * 7000}]  # uncapped
+    assert product["sources"] == ["https://getnet.example/smart"]
+    assert product["user_id"] == "cliente1988" and product["handoff"] is None
+    assert product["today"] == "2026-11-11"
+    assert product["evidence_chars"] > 7000 and product["evidence_truncated"] is True
+    assert account["handoff"] == {"summary": "terminal offline"}
+    assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False

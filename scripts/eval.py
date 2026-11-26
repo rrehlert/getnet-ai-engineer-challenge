@@ -20,13 +20,13 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from app.graph import agent_for_result
-from app.judge import JUDGES, run_judges
+from app.judge import EVIDENCE_CAP, JUDGES, evidence_chars, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
@@ -310,12 +310,39 @@ def scenario_id(scenario: Scenario) -> str:
     return hashlib.sha256(scenario.message.encode()).hexdigest()[:8]
 
 
-def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run: int, scenario: Scenario) -> Record:
+def _judge(judge_model: Any, privacy: LogPrivacy, record: Record) -> dict:
+    """The three Judges on a record's stored inputs: verdicts by Judge Type, JSON-ready."""
+    verdicts = run_judges(
+        judge_model,
+        privacy=privacy,
+        trace_id=uuid.uuid4().hex,
+        message=record["message"],
+        intent=record["intent"],
+        answer=record["answer"],
+        sources=record["sources"],
+        evidence=record["evidence"],
+        user_id=record["user_id"],
+        handoff=record["handoff"],
+        plan=record["plan"],
+    )
+    return {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
+
+
+def _run_once(
+    graph: Any,
+    judge_model: Any,
+    privacy: LogPrivacy,
+    index: int,
+    run: int,
+    scenario: Scenario,
+    today: Callable[[], date] = date.today,
+) -> Record:
     record: Record = {
         "scenario": scenario_id(scenario),
         "index": index,
         "run": run,
         "message": scenario.message,
+        "user_id": scenario.user_id,
         "expected_intent": scenario.intent,
         "intents_needed": scenario.intents_needed,
         "intent": None,
@@ -324,6 +351,13 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
         "plan": None,
         "plan_type": None,  # None: the run failed before a Plan
         "replanned": False,
+        "sources": [],
+        "evidence": [],
+        "evidence_chars": 0,
+        "evidence_truncated": False,
+        "handoff": None,
+        # The date the graph resolves account data and "today" for (Agents default to `date.today`).
+        "today": today().isoformat(),
         "verdicts": {},
         "tokens": 0,
         "error": None,
@@ -350,20 +384,17 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
         record.update(
             plan=plan_of(result), plan_type=plan_type_of(result), replanned=bool(result.get("replanned", False))
         )
-        verdicts = run_judges(
-            judge_model,
-            privacy=privacy,
-            trace_id=uuid.uuid4().hex,
-            message=scenario.message,
-            intent=intent,
-            answer=answer,
+        # The Judges' inputs, kept uncapped so `--rejudge` can re-score this reply.
+        evidence = list(result.get("evidence", []))
+        chars = evidence_chars(evidence)
+        record.update(
             sources=result.get("sources", []),
-            evidence=result.get("evidence", []),
-            user_id=scenario.user_id,
+            evidence=evidence,
+            evidence_chars=chars,
+            evidence_truncated=chars > EVIDENCE_CAP,
             handoff=result.get("handoff"),
-            plan=record["plan"],
         )
-        record["verdicts"] = {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
+        record["verdicts"] = _judge(judge_model, privacy, record)
     return record
 
 
@@ -380,11 +411,13 @@ def run_eval(
     index: Index | None = None,
     retrieval_set: Path = RETRIEVAL_SET,
     corpus_dir: Path = CORPUS_DIR,
+    today: Callable[[], date] = date.today,
 ) -> Path:
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@4 on `retrieval_set`.
+    With an `index`, the results also carry recall@4 on `retrieval_set`. `today` is the date
+    provider the graph's Agents use, recorded per run.
     """
     now = now or datetime.now(UTC)
     raw = Path(dataset).read_bytes()
@@ -395,7 +428,7 @@ def run_eval(
     records = []
     for i, scenario in enumerate(scenarios, 1):
         for run in range(1, runs + 1):
-            record = _run_once(graph, judge_model, privacy, i, run, scenario)
+            record = _run_once(graph, judge_model, privacy, i, run, scenario, today)
             records.append(record)
             print(f"[{i:02d}.{run}] {record['intent'] or record['error']}", file=sys.stderr)
     aggregates = aggregate(records)
