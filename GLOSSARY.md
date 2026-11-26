@@ -101,7 +101,7 @@ The set of Getnet web pages, saved as text, that the Knowledge Agent can search.
 _Avoid_: Knowledge base, dataset, documents
 
 **Chunk**:
-A short passage of a Corpus page, labelled with that page's title. It is the unit that retrieval returns.
+A short passage of a Corpus page, labelled with that page's title and, when it starts mid-section, the heading above it. It is the unit that retrieval returns.
 _Avoid_: Passage, snippet, document
 
 **Source**:

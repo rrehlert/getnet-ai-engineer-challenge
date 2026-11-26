@@ -70,7 +70,7 @@ def test_search_corpus_gives_all_chunks_to_the_model_but_only_relevant_pages_as_
 
     msg = search.invoke({"type": "tool_call", "id": "c1", "name": "search_corpus", "args": {"query": "pix"}})
 
-    assert index.queries == [("pix", 4)]
+    assert index.queries == [("pix", 6)]
     for h in PIX_HITS:
         assert h.chunk.text in msg.content
     assert msg.artifact == [

@@ -1,5 +1,5 @@
 {
-  "_comment": "Labelled Knowledge questions for recall@4 (scripts/retrieval.py). Portuguese, as the Knowledge Agent writes search_corpus queries. A question hits when any expected_urls page is among the top 4 Chunks' pages; every URL must be a Corpus page.",
+  "_comment": "Labelled Knowledge questions for recall@k (scripts/retrieval.py, k = TOP_K in app/rag.py). Portuguese, as the Knowledge Agent writes search_corpus queries. A question hits when any expected_urls page is among the top k Chunks' pages; every URL must be a Corpus page.",
   "questions": [
     {"question": "Como configurar o Wi-Fi na maquininha", "expected_urls": ["https://site.getnet.com.br/get-ajuda-configuracoes/como-configurar-o-wi-fi-na-sua-maquininha-getnet/"]},
     {"question": "O que são chaves Pix", "expected_urls": ["https://site.getnet.com.br/duvidas/pix/", "https://site.getnet.com.br/duvidas/pix-mais-respostas/"]},

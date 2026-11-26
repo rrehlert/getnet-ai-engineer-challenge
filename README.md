@@ -260,10 +260,10 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
      - 63 from the Brazilian site [site.getnet.com.br](https://site.getnet.com.br/). This one carries the product detail the example questions need: Terminals, Wi-Fi/connectivity, error codes and declines, Pix, antecipação, crediário/parcelado, Link de Pagamento/WhatsApp, and the `/duvidas/` FAQs.
 
      Pages are fetched with httpx and extracted with trafilatura, plus lxml XPath for the FAQ modals and product cards that trafilatura drops. The output is committed as `corpus/*.md` with `url/lang/title` front matter ([ADR 0002](docs/adr/0002-corpus-committed-as-markdown.md)).
-  2. **Chunking:** ~300 characters with 50 overlap; each Chunk is prefixed with its page title.
+  2. **Chunking:** ~300 characters with 50 overlap; each Chunk is prefixed with its page title and, when it starts mid-section, the heading above it (so a FAQ answer is embedded with its question).
   3. **Embedding:** fastembed `paraphrase-multilingual-MiniLM-L12-v2`, run locally and baked into the image ([ADR 0003](docs/adr/0003-local-multilingual-embeddings.md)). It is multilingual, so English questions match Portuguese pages.
   4. **Storage:** persistent Chroma, cosine distance. The collection name is a hash of corpus, model and chunking settings, and the index is built at startup.
-  5. **Retrieval:** the `search_corpus` tool, k=4. Only Chunks with similarity ≥ `RELEVANCE_THRESHOLD` (0.5) become Sources. The threshold was tuned on the scenarios: relevant hits score ≥ .58, off-topic ones ≤ .34.
+  5. **Retrieval:** the `search_corpus` tool, k=6 ([tuning](#retrieval-tuning)). Only Chunks with similarity ≥ `RELEVANCE_THRESHOLD` (0.5) become Sources. The threshold was tuned on the scenarios: relevant hits score ≥ .58, off-topic ones ≤ .34.
   6. **Generation:** the Knowledge Agent decides when to call `search_corpus`. It writes the query in Portuguese and retries once with other wording on a miss. If the Corpus has nothing, it falls back to `web_search`. The answer must be grounded in the tool results and written in the Message's language. The `sources` in the response are taken from the tool artifacts, not from the model's text, so the model cannot invent a citation.
 - **LLM** (`app/llm.py`). `init_chat_model(LLM_MODEL)` with `LLM_MODEL="provider:model"`. The default is OpenRouter through the OpenAI-compatible API. Any provider works by changing env vars only ([ADR 0001](docs/adr/0001-provider-agnostic-llm-via-env.md)).
 - **Errors.**
@@ -356,7 +356,7 @@ Tool outputs (account data) are never logged. The mock fixture itself holds mock
 - One structured JSON log line per request, with a `trace_id` that is also returned to the client.
 - Three online LLM Judges (`route`, `answer`, `coverage`) that score live traffic in the background, on a model from a different family than the reply model. The `answer` Judge rates the reply against the Evidence; `coverage` detects Mixed questions and incomplete replies. A score below 0.7 is logged at WARNING.
 - One shared labelled dataset, [`evals/scenarios.json`](evals/scenarios.json): 22 Messages with expected Intents (3 takeover ones also with an expected `agent`), 13 with expected facts, 4 Mixed questions. Used by the live smoke script (`scripts/scenarios.py`) and the in-process [eval runner](#eval-runner).
-- The [eval runner](#eval-runner): every scenario several times, Judges run synchronously with Evidence, aggregate scores per Intent and overall, the multi-intent Router threshold, retrieval recall@4, and a committed baseline that every run is compared against.
+- The [eval runner](#eval-runner): every scenario several times, Judges run synchronously with Evidence, aggregate scores per Intent and overall, the multi-intent Router threshold, retrieval recall@k, and a committed baseline that every run is compared against.
 - CI on every push and pull request: the test suite and a container smoke test.
 
 **Production plan (not implemented):**
@@ -374,7 +374,7 @@ Tool outputs (account data) are never logged. The mock fixture itself holds mock
   - a spike in `unsupported`, which could be an attack or a Router regression.
 - **Tracing:** add OpenTelemetry or LangSmith spans for each node and tool call, keyed by the existing `trace_id`.
 - **Grow the eval dataset:** add expected tools, and use low-scoring production traffic flagged by the Judges as a source of new cases. Run the eval runner in CI on every prompt, model or corpus change, and block a merge if Intent accuracy or the mean answer score drops below the baseline.
-- **More RAG metrics:** MRR and context precision next to recall@4, used to tune k, chunk size and the threshold.
+- **More RAG metrics:** MRR and context precision next to recall@k, used to tune k, chunk size and the threshold.
 
 ## Tech stack
 
@@ -558,11 +558,12 @@ Mock merchants:
 `scripts/eval.py` measures quality offline. It builds the production graph in-process (needs an LLM key, no running server), so the Judges see the Evidence that `/chat` doesn't return.
 
 ```bash
-uv run python -m scripts.eval                    # full eval: EVAL_RUNS runs per scenario + recall@4
+uv run python -m scripts.eval                    # full eval: EVAL_RUNS runs per scenario + recall@6
 EVAL_RUNS=1 uv run python -m scripts.eval        # cheaper: one run per scenario
 uv run python -m scripts.eval --save-baseline    # also copy this run over evals/baseline.json
-uv run python -m scripts.eval --retrieval-only   # only recall@4 against the index; no LLM key, no cost
+uv run python -m scripts.eval --retrieval-only   # only recall@6 against the index; no LLM key, no cost
 uv run python -m scripts.eval --rejudge evals/results/<file>.json   # re-score stored replies with the current Judges
+uv run python -m scripts.eval --rejudge evals/results/<file>.json --labels   # ... and score the new Judge on the human labels
 ```
 
 **What a run does.** Every scenario of [`evals/scenarios.json`](evals/scenarios.json) is run `EVAL_RUNS` times (default 3). Scenarios with a user id pass it straight into graph state (no HTTP); anonymous ones (`"user_id": null`) pass `None`, as `/chat` does without a token, and all three Judges are told the visitor is not logged in (the `answer` Judge rates an anonymous `support` reply on asking to log in, not on account Evidence). After each run, the three Judges run synchronously on `JUDGE_MODEL` with the Evidence, and their verdicts are kept.
@@ -574,12 +575,25 @@ uv run python -m scripts.eval --rejudge evals/results/<file>.json   # re-score s
 - **Multi-intent Router threshold** (agreed before measuring): mixed-question rate **≥10%** and incomplete rate **≥50%** → "build multi-intent Router", otherwise "not justified". The baseline met it; Plans are the answer (below), so a run now prints "not justified" when Plans keep the incomplete rate low.
 - **Plans:** plan accuracy on the 7 labelled Mixed scenarios, reported two ways: agent sets only (the Plan's set of agents equals the labelled `intents_needed`; the original number, gated at ≥90%) and **with plan type** (also the labelled `plan_type`, `parallel` or `dependent`; records from before the label count as sets only), and coverage, facts, tokens and latency p50/p90 **by plan type** (`single`, `parallel`, `dependent`). Routing: a Mixed scenario passes when the Plan's agents include every needed Intent; a single-intent one needs exactly its Intent.
 - **Success thresholds** (fixed before the orchestration run, printed PASS/FAIL): Mixed incomplete ≤40%; single-Step facts ≥ baseline −5pp and routing 100%; plan accuracy ≥90%.
-- **Retrieval recall@4:** on [`evals/retrieval.json`](evals/retrieval.json), 14 labelled Portuguese Knowledge questions with their expected Corpus URLs. A question hits when an expected URL is among the pages of the top 4 Chunks, computed against the index directly (no model). Misses are listed with the URLs that came back, to tell a Corpus gap from a ranking problem.
+- **Retrieval recall@k** (k = `TOP_K`, the Chunks the Knowledge Agent gets per search; now 6): on [`evals/retrieval.json`](evals/retrieval.json), 14 labelled Portuguese Knowledge questions with their expected Corpus URLs. A question hits when an expected URL is among the pages of the top k Chunks, computed against the index directly (no model). Misses are listed with the URLs that came back, to tell a Corpus gap from a ranking problem.
 - **Tokens:** total and per Intent, so the cost of a run is visible. A full run is 19 scenarios × 3 runs × (graph + 3 Judges); with 17 scenarios it was about 160k tokens.
 
 **Output.** Each run writes `evals/results/<UTC timestamp>.json` (gitignored) with metadata (commit, dirty tree, date, reply model, Judge model, Judge prompt hash, run count, dataset hashes), the sections above and every run record. A run record keeps the Judges' inputs: the Merchant, Sources, the full Evidence (uncapped), the Handoff Brief, the date the graph used, and `evidence_chars` / `evidence_truncated` (Evidence length before the `answer` Judge's caps, and whether the 6000-character per-Step cap or the 18000-character total cap cut any of it); multi-step Evidence keeps its Step id. It prints a summary and the deltas against the committed baseline [`evals/baseline.json`](evals/baseline.json): rates in percentage points, Judge Score means, Mixed/incomplete rates, tokens per run. A warning is printed when the reply model, Judge model, Judge prompt hash (sha256 of the Judge system prompts, rubrics and Evidence caps) or scenario dataset hash differ from the baseline's, since the deltas are then not like-for-like.
 
-**Re-judge.** `--rejudge <results file>` measures a Judge change on fixed replies: it loads the run records, runs the three Judges on `JUDGE_MODEL` with each record's stored inputs (no graph, no reply calls; failed runs stay unjudged), recomputes the aggregates and writes a new results file whose metadata has `rejudged_from` and the current Judge prompt hash (reply model, dataset hash and recall@4 are carried over). Results files from before records kept Evidence are refused. `--save-baseline` works with it too.
+**Re-judge.** `--rejudge <results file>` measures a Judge change on fixed replies: it loads the run records, runs the three Judges on `JUDGE_MODEL` with each record's stored inputs (no graph, no reply calls; failed runs stay unjudged), recomputes the aggregates and writes a new results file whose metadata has `rejudged_from` and the current Judge prompt hash (reply model, dataset hash and recall@k are carried over). Results files from before records kept Evidence are refused. `--save-baseline` works with it too.
+
+**Calibration (`answer` Judge vs human labels).** [`scripts/calibrate.py`](scripts/calibrate.py) measures whether the `answer` Judge agrees with a human on grounding, so a Judge change that raises the score can be told apart from a more lenient Judge:
+
+```bash
+uv run python -m scripts.calibrate sample evals/results/<file>.json --n 40   # write evals/calibration/set.jsonl
+uv run python -m scripts.calibrate label --labeller <name>                   # prompt per item, append to evals/calibration/labels.jsonl
+uv run python -m scripts.calibrate report evals/results/<file>.json [labels.jsonl] [--labeller <name>]
+```
+
+- **Sample:** about 40 answered runs, shuffled, holding every plan type, every `answer` rubric (knowledge, support, unsupported, escalated, anonymous) and both Judge outcomes, including a 0.0 whose facts pass; then round-robin over those cells, one run per scenario where possible (`--seed` for a different draw). Each item is `id` (`<scenario>.<run>`, kept by `--rejudge`), Message, reply, Evidence, Sources and `today`, with **no Judge Score or reason**. A results file from before records kept Evidence is refused, so the first set needs a fresh run.
+- **Label:** one JSON line per item: `id`, `labeller`, `grounded` (`pass` when every claim is supported by the Evidence or is a plain "not found"; completeness doesn't count), `score` (0, 0.25, 0.5, 0.75 or 1), `unsupported_claims` (list), `note`. The helper shows the item and asks for each field; it skips items the labeller already did, so it can be stopped and resumed.
+- **Report:** joins the results file's `answer` verdicts with one labeller's labels (default: the one with most) and prints Cohen's κ on pass/fail (Judge pass = Score ≥ 0.7), raw agreement, the confusion matrix, the **false-pass rate** (share of human fails the Judge passed), the **false-fail rate** (share of human passes it failed), Spearman on the graded scores and every disagreement with the Judge's reason and the human note. With two labellers it also prints their κ on the shared items, the ceiling the Judge can reach. κ is `n/a` when both sides use one label only.
+- `--labels [FILE]` (default `evals/calibration/labels.jsonl`) on the eval runner adds the same numbers to the summary and keeps them as the results file's `calibration` block. The labels are joined by `<scenario>.<run>`, so `calibrate report` on the sampled run scores the old Judge and `--rejudge <that file> --labels` scores the new Judge on the same labels.
 
 **Privacy.** Unlike the logs, the results file (and so the committed baseline) holds raw Messages, replies and Evidence (tool output, including account data), unredacted. That is fine while the eval only uses the fixture Merchants in `data/merchants.json`. With real Merchant data, commit only the aggregates and keep the run records in a gitignored file.
 
@@ -617,6 +631,20 @@ Judge columns are mean Judge Scores.
 - Overall facts 78% (−4pp: support −9pp from the two new dependent scenarios, knowledge +8pp); `answer` 0.55 (+0.11), `coverage` 0.88 (+0.06). Tokens 370,828.
 - A multi-step reply costs about 2–2.5× the tokens of a single one; a dependent one is serial and the slowest. Details, live-check traces and the weak spots: [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md).
 
+### Retrieval tuning
+
+The baseline missed 2 of the 14 retrieval questions (`/duvidas/taxas/` and the Pix app-enablement page). One change at a time, each kept only if it didn't break the other questions, measured with `--retrieval-only` (local embeddings, no model):
+
+| Change | recall@4 | recall@6 | Notes |
+|---|---|---|---|
+| Baseline: 300 chars / 50 overlap, page title prefix, k=4 | 12/14 | 12/14 | taxas page's best Chunk ranked 13th |
+| **+ heading prefix** (a Chunk starting mid-section carries the heading above it) | 13/14 | **14/14** | fixes Pix; taxas page now 5th |
+| Heading prefix + 500-char Chunks (not kept) | 13/14 | - | fixes taxas, loses Pix; 14% of Chunks over the model's 128-token limit |
+| Heading prefix + 600-char Chunks (not kept) | 14/14 | - | 40% of Chunks truncated by the 128-token limit ([ADR 0003](docs/adr/0003-local-multilingual-embeddings.md)) |
+| **+ k 4→6**, threshold unchanged | - | **14/14** | kept |
+
+Kept: heading prefix and k=6 (`TOP_K`), Chunks stay at ~300 characters. recall@4 stays 13/14: "Quais as taxas da maquininha Getnet" is generic, and the rental and Link de Pagamento pages, which list prices and the words "taxas" and "maquininha", outrank the FAQ. The Knowledge Agent now sees 6 Chunks per search (about 600 more characters); Sources are still only the Chunks at or above the 0.5 threshold. With 14 questions every change moves recall by one question, so these numbers guide, they don't prove.
+
 ## Running the tests
 
 ```bash
@@ -650,7 +678,7 @@ There are three layers. The fast, deterministic tests come first; real LLM behav
 - **Observability:** the log line fields, Judge scoring/flagging, the `coverage` verdict, `run_judges` returning verdicts, Evidence reaching the `answer` Judge (and its cap), the Judge model setting and warning.
 - **Privacy:** each redaction pattern (formatted and bare) with negative cases, exception text, `user_ref`, every `LOG_MESSAGES` mode on request and Judge lines. Outside the logs (`tests/test_personal_data_views.py`): card-only masking keeps every other identifier (incl. a Luhn-valid bare CNPJ), Turns and briefs (written and rewritten) are stored without card numbers, and the Operator detail and Queue are redacted unless the caller holds the open claim (unclaimed, another Operator's, ended Handoff on Review).
 - **Scenario checking:** the pure function that scores routing and facts; the shared dataset loads and validates.
-- **Eval runner:** aggregation over hand-built run records (pass rates, means, Mixed and incomplete rates, threshold decision, baseline deltas), the runner wiring with a fake graph and Judge model, and recall@4 with a fake index.
+- **Eval runner:** aggregation over hand-built run records (pass rates, means, Mixed and incomplete rates, threshold decision, baseline deltas), the runner wiring with a fake graph and Judge model, and recall@k with a fake index.
 - **Ingestion:** the extraction XPath, on saved HTML fixtures.
 
 **2. End-to-end scenarios (`scripts/scenarios.py`) and the eval runner (`scripts/eval.py`).** The scenarios run against the real container and the real LLM: the 10 challenge Messages, 3 Router edge cases (prompt injection, another Merchant's data, a Portuguese Message), 4 Mixed questions and 2 anonymous-visitor scenarios. Each gets a ✓/✗ on the expected Intent and on its expected facts, and the answers and Sources are printed for review. Before the Mixed questions, routing was consistently 13/13 and facts varied between runs (6/7, 7/7 and 5/7, the first before a fact was corrected; see the diary), mostly from nondeterministic retrieval. The [eval runner](#eval-runner) runs the same dataset in-process several times, with Judge Scores, so this variance is measured instead of eyeballed.
@@ -669,7 +697,7 @@ It uses no secrets: the app starts and builds its index without an LLM key, and 
   - no Support tool is called for another or unknown `user_id`;
   - the reply is in the Message's language.
 - **Golden dataset + LLM-as-judge:** built as the [eval runner](#eval-runner) (repeated runs, aggregate Judge Scores, baseline deltas). Next: thresholds on the aggregates that fail a CI job, and Judges calibrated against human labels.
-- **Retrieval evaluation:** recall@4 is built; MRR is next. It isolates RAG regressions from generation regressions.
+- **Retrieval evaluation:** recall@k is built; MRR is next. It isolates RAG regressions from generation regressions.
 - **Adversarial suite:** prompt injection, cross-Merchant access, PII fishing, off-topic and harmful requests, all expected to end as `unsupported` with no tool calls.
 - **Failure injection:** a stubbed provider that times out, returns 429 or returns malformed tool calls, plus an empty corpus and web search being down. Assert the documented 503/fallback behaviour.
 - **Scenarios in CI:** the smoke test already exists (above); next, run the scenarios against it with an LLM key. The paid LLM suites run on prompt, model or corpus changes and nightly.
@@ -702,11 +730,13 @@ It uses no secrets: the app starts and builds its index without an LLM key, and 
 │   ├── fetch_corpus.py     # ingestion: fetch + extract Getnet pages into corpus/
 │   ├── scenarios.py        # end-to-end scenario runner against a running API
 │   ├── eval.py             # in-process eval runner: repeated runs, Judges, aggregates, baseline deltas
-│   └── retrieval.py        # recall@4 of the Corpus search
+│   ├── calibrate.py        # answer Judge vs human labels: sample, label, κ report
+│   └── retrieval.py        # recall@k of the Corpus search
 ├── evals/
 │   ├── scenarios.json      # shared scenario dataset (smoke script + eval runner)
-│   ├── retrieval.json      # labelled Knowledge questions for recall@4
+│   ├── retrieval.json      # labelled Knowledge questions for recall@k
 │   ├── baseline.json       # committed baseline results
+│   ├── calibration/        # calibration set + human labels (JSONL)
 │   └── results/            # per-run results (gitignored)
 ├── tests/                  # pytest suite (+ fixtures/ with saved HTML)
 ├── docs/

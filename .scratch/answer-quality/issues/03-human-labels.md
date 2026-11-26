@@ -15,3 +15,7 @@
 - [ ] `labels.jsonl` committed (fixture data only, so it is fine to commit)
 - [ ] Old-Judge κ and false-pass/false-fail recorded in the diary
 - [ ] Time spent noted in the diary (off the clock or on, as decided)
+
+## Comments
+
+- (orchestrator, during implementation) `calibrate.py sample` needs a results file with stored Evidence (ticket 01). `20261125T214947Z.json` has none, so a real eval run comes first. Suggested: one run on a throwaway branch at `16fb291` + ticket 01 (old replies, old Judge). Sample from it, label it, then `--rejudge` it with the new Judge. That file also fills ticket 10's "old replies × new Judge" cell and gives old- vs new-Judge κ on the same labels.
