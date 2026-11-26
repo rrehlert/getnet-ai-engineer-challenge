@@ -5,7 +5,7 @@ import uuid
 from pathlib import Path
 from collections.abc import Callable
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 
 from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
@@ -305,10 +305,11 @@ def create_app(
 
     def judge(
         trace_id: str, message: str, result: dict, history: list[dict],
-        brief: dict | None, conversation_id: str | None,
+        brief: dict | None, conversation_id: str | None, today: date,
     ) -> None:
         """Runs after the reply is sent. `brief`: the Handoff Brief of an escalated Turn.
-        `conversation_id`: where a low `answer` Score sets the Review flag (None for anonymous)."""
+        `conversation_id`: where a low `answer` Score sets the Review flag (None for anonymous).
+        `today`: the request's date, the one the graph's Agents used."""
         try:
             model = get_judge_model()
         except Exception:
@@ -328,7 +329,7 @@ def create_app(
             handoff=brief,
             history=history,
             plan=result.get("plan"),
-            today=get_auth().clock().date(),
+            today=today,
         )
         answer = verdicts.get("answer")
         # Only the `answer` Score flags; never a Mode change, never blocks the Merchant (ADR 0006).
@@ -439,11 +440,14 @@ def create_app(
         history = [] if conversation_id is None else [
             {"role": t.role, "content": t.content} for t in get_store().turns(conversation_id)[-HISTORY_TURNS:]
         ]
+        # One date per request (the auth clock): the Agents resolve account data and "today" for it,
+        # and the Judges get the same one, even when the request crosses midnight.
+        today = get_auth().clock().date()
         try:
             if app.state.graph is None:
                 app.state.graph = build_default_graph(app.state.index)
             result = app.state.graph.invoke(
-                {"message": request.message, "user_id": user_id, "history": history}
+                {"message": request.message, "user_id": user_id, "history": history, "today": today}
             )
         except Exception as exc:
             if is_provider_error(exc):
@@ -483,7 +487,7 @@ def create_app(
         if judges_on():
             background.add_task(
                 judge, trace_id, request.message, result, history, brief,
-                None if user_id is None else conversation_id,
+                None if user_id is None else conversation_id, today,
             )
         return ChatResponse(
             answer=result.get("answer", ""),

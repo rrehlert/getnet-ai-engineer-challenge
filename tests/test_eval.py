@@ -1,10 +1,13 @@
 import itertools
 import json
 from datetime import UTC, date, datetime
+from typing import Any
 
 import httpx
 import openai
 import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.graph import build_graph
 from scripts.eval import (
@@ -21,7 +24,7 @@ from scripts.eval import (
     summarize,
     threshold_decision,
 )
-from tests.test_observability import FakeJudgeModel, coverage, grounded, verdict
+from tests.test_observability import coverage, grounded, verdict
 
 
 def record(
@@ -257,8 +260,29 @@ def support(state):
     return {"answer": f"Terminal of {state['user_id']} is offline.", "steps": ["support"], "tokens": 20}
 
 
+class SchemaJudgeModel(GenericFakeChatModel):
+    """Answers each Judge with the schema it asks for: route 1.0; `answer` 0.5, as a claim checklist
+    or a plain `Verdict` (escalated, anonymous login, unsupported); coverage incomplete at 0.4."""
+
+    messages: Any = iter(())
+    asked_for: str = ""  # the schema name of the Judge being answered
+
+    def bind_tools(self, tools, **kw):
+        [schema] = tools
+        return self.model_copy(update={"asked_for": schema.__name__})
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.asked_for == "Verdict":
+            message = verdict(1.0) if "judge the Router" in messages[0].content else verdict(0.5)
+        elif self.asked_for == "ClaimsVerdict":
+            message = grounded(0.5)
+        else:
+            message = coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
 def judge_model():
-    return FakeJudgeModel(messages=itertools.cycle([verdict(1.0), grounded(0.5), coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)]))
+    return SchemaJudgeModel()
 
 
 def run_eval_with(tmp_path, graph=None, runs=2, **kwargs):
@@ -596,6 +620,9 @@ def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, m
     assert anonymous["agent"] == "router" and anonymous["routing_ok"] is True
     assert seen[0]["handoff"] is not None
     assert seen[1]["handoff"] is None
+    # Both are judged with a plain Verdict (Handoff Brief; login reply): no verdict goes missing.
+    assert merchant["verdicts"]["answer"] == anonymous["verdicts"]["answer"] == {"score": 0.5, "reason": "r"}
+    assert results["overall"]["judges_missing"] == {"route": 0, "answer": 0, "coverage": 0}
 
 
 # --- Orchestration: Plans in records, plan accuracy, plan-type breakdown, thresholds ---
@@ -627,7 +654,7 @@ def test_runner_records_plan_plan_type_and_replanned(tmp_path):
     assert single["plan_type"] == "single" and single["replanned"] is False
     assert single["plan_ok"] is None
     assert mixed["expected_plan_type"] == "dependent" and single["expected_plan_type"] is None
-    assert results["plan_accuracy"]["typed_correct"] == 1
+    assert results["plan_accuracy"]["plan_type_correct"] == 1
 
 
 def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
@@ -684,9 +711,9 @@ def test_plan_accuracy_with_plan_type_needs_the_agent_set_and_the_labelled_shape
     accuracy = aggregate(records)["plan_accuracy"]
 
     assert (accuracy["correct"], accuracy["rate"]) == (4, 0.8)  # sets only, as before
-    assert (accuracy["typed_correct"], accuracy["typed_rate"]) == (3, 0.6)  # sets + plan type
-    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["typed_correct"] == 1
-    assert accuracy["scenarios"]["15"]["typed_correct"] == 1  # no label: the set alone decides
+    assert (accuracy["plan_type_correct"], accuracy["plan_type_rate"]) == (3, 0.6)  # sets + plan type
+    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["plan_type_correct"] == 1
+    assert accuracy["scenarios"]["15"]["plan_type_correct"] == 1  # no label: the set alone decides
 
 
 def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_sets_only():
@@ -695,7 +722,19 @@ def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_s
 
     accuracy = aggregate([old])["plan_accuracy"]
 
-    assert accuracy["typed_correct"] == accuracy["correct"] == 1
+    assert accuracy["plan_type_correct"] == accuracy["correct"] == 1
+
+
+def test_a_results_file_with_the_older_typed_correct_key_still_reads():
+    rec = record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent",
+                 expected_plan_type="parallel")
+    results = results_of([rec])
+    results["plan_accuracy"] = {"runs": 1, "correct": 1, "rate": 1.0, "typed_correct": 0, "typed_rate": 0.0,
+                                "scenarios": {}}
+
+    text = format_summary(results)
+
+    assert "with plan type 0/1 = 0%" in text  # recomputed from the runs
 
 
 def test_breakdown_by_plan_type():
@@ -862,6 +901,21 @@ def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
     assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
 
 
+def test_the_graph_gets_the_recorded_date_called_once_per_run(tmp_path):
+    seen = []
+    days = iter([date(2026, 11, 11), date(2026, 11, 12)])
+
+    class DateGraph:
+        def invoke(self, state):
+            seen.append(state["today"])
+            return {"intent": "knowledge", "answer": "a", "tokens": 1}
+
+    _, results = run_eval_with(tmp_path, graph=DateGraph(), runs=1, today=lambda: next(days))
+
+    assert seen == [date(2026, 11, 11), date(2026, 11, 12)]
+    assert [r["today"] for r in results["runs"]] == ["2026-11-11", "2026-11-12"]
+
+
 class TwoStepEvidenceGraph:
     """Two Steps of 5000 characters of Evidence each: over 6000 in total, under the per-Step cap."""
 
@@ -957,3 +1011,19 @@ def test_rejudge_refuses_a_results_file_without_stored_evidence(tmp_path):
 
     with pytest.raises(ValueError, match="Evidence"):
         rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+
+def test_rejudge_recomputes_evidence_size_and_truncation_with_the_current_caps(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    monkeypatch.setattr(judge_module, "EVIDENCE_CAP", 100)
+    evidence = [{"tool": "search_corpus", "content": "x" * 500}]
+    # Stored under older, larger caps: not truncated then.
+    source = results_file(tmp_path, [stored("01", "Get Smart has a touchscreen.", evidence=evidence,
+                                            evidence_chars=1, evidence_truncated=False)])
+
+    path = rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+    [rejudged] = json.loads(path.read_text())["runs"]
+    assert rejudged["evidence_chars"] > 500
+    assert rejudged["evidence_truncated"] is True
