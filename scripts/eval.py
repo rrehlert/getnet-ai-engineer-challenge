@@ -2,10 +2,10 @@
 
 Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
-with Evidence, measures retrieval recall@4 on `evals/retrieval.json`, writes
+with Evidence, measures retrieval recall@k (k = TOP_K) on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
-`--retrieval-only` measures just recall@4 against the Corpus index (no LLM key needed).
+`--retrieval-only` measures just recall@k against the Corpus index (no LLM key needed).
 """
 
 import argparse
@@ -384,7 +384,7 @@ def run_eval(
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@4 on `retrieval_set`.
+    With an `index`, the results also carry recall@k on `retrieval_set`.
     """
     now = now or datetime.now(UTC)
     raw = Path(dataset).read_bytes()
@@ -428,7 +428,7 @@ def run_retrieval(
     out_dir: Path = RESULTS_DIR,
     now: datetime | None = None,
 ) -> Path:
-    """recall@4 only (no model): writes a results file with metadata and the `retrieval` section."""
+    """recall@k only (no model): writes a results file with metadata and the `retrieval` section."""
     now = now or datetime.now(UTC)
     results = {
         "metadata": {**_run_metadata(now), "retrieval_only": True, "retrieval_sha256": _sha256(retrieval_set)},
@@ -702,7 +702,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="In-process eval runner")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
-    modes.add_argument("--retrieval-only", action="store_true", help="only recall@4 on the Corpus index (no LLM key)")
+    modes.add_argument("--retrieval-only", action="store_true", help="only recall@k on the Corpus index (no LLM key)")
     args = parser.parse_args(argv)
 
     logging.basicConfig(level=logging.WARNING)

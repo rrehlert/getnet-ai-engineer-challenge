@@ -25,7 +25,7 @@ CHUNK_SIZE = 300
 CHUNK_OVERLAP = 50
 # Version of the Chunk text format, hashed into the collection name: bump it when `chunk_page` changes.
 CHUNKING = "title+heading"
-TOP_K = 4
+TOP_K = 6  # Chunks per search_corpus call (and the k of the retrieval eval)
 CORPUS_DIR = Path(__file__).resolve().parent.parent / "corpus"
 
 log = logging.getLogger(__name__)
