@@ -10,7 +10,7 @@ from app.store import NewTurn, Store
 from tests.test_auth import bearer, login, make_app
 from tests.test_escalation import BRIEF, SpyEscalator
 from tests.test_graph import fake_route, fake_specialist
-from tests.test_observability import RecordingJudgeModel, coverage, verdict
+from tests.test_observability import RecordingJudgeModel, coverage, grounded, verdict
 from tests.test_operator import escalated
 from tests.test_store import T0, Clock
 
@@ -26,9 +26,10 @@ def judged_app(store, route, model):
     return make_app(graph=graph, store=store, judge_enabled=True, judge_model=model)
 
 
-def judge_model(route=0.9, answer=0.9, cov=1.0):
+def judge_model(route=0.9, answer=0.9, cov=1.0, plain=False):
+    """`plain`: the `answer` Judge gives a plain Verdict (an escalated Turn, an anonymous login reply)."""
     return RecordingJudgeModel(
-        messages=iter([verdict(route), verdict(answer), coverage(["knowledge"], cov == 1.0, score=cov)]), seen=[]
+        messages=iter([verdict(route), (verdict if plain else grounded)(answer), coverage(["knowledge"], cov == 1.0, score=cov)]), seen=[]
     )
 
 
@@ -42,7 +43,7 @@ def chat(client, message="quero falar com uma pessoa", conversation_id=None, tok
 
 
 def test_escalated_turn_is_judged_with_the_escalation_rubric_and_the_brief(store):
-    model = judge_model()
+    model = judge_model(plain=True)
     client = TestClient(judged_app(store, "human", model))
 
     chat(client, token=login(client))
@@ -64,7 +65,7 @@ def test_tool_escalation_is_judged_against_the_conversation_with_the_escalation_
                                                   fake_specialist("support")), store=store))
     token = login(first)
     cid = chat(first, "Quero contestar um chargeback", token=token).json()["conversation_id"]
-    model = judge_model()
+    model = judge_model(plain=True)
     graph = build_graph(fake_route("knowledge"), escalating_knowledge, fake_specialist("support"),
                         escalator=SpyEscalator())
     client = TestClient(make_app(graph=graph, store=store, judge_enabled=True, judge_model=model))
@@ -92,7 +93,7 @@ def test_an_anonymous_request_for_a_person_is_judged_as_a_login_reply(store):
     from app.graph import LOGIN_REPLY
     from app.judge import ANONYMOUS_COVERAGE_RULE, ANONYMOUS_SUPPORT_RUBRIC
 
-    model = judge_model()
+    model = judge_model(plain=True)
     client = TestClient(judged_app(store, "human", model))
 
     body = chat(client).json()
@@ -130,7 +131,7 @@ def test_route_and_coverage_scores_and_an_answer_at_the_threshold_set_no_flag(st
 
 
 def test_an_escalated_turn_with_a_low_answer_score_is_flagged_and_stays_waiting(store):
-    client = TestClient(judged_app(store, "human", judge_model(answer=0.2)))
+    client = TestClient(judged_app(store, "human", judge_model(answer=0.2, plain=True)))
 
     chat(client, token=login(client))
 

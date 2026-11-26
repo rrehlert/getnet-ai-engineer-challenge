@@ -76,9 +76,9 @@ def answer_and_coverage_inputs(model):
 
 
 def recording_model():
-    from tests.test_observability import RecordingJudgeModel, coverage, verdict
+    from tests.test_observability import RecordingJudgeModel, coverage, grounded, verdict
 
-    return RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support"], True)]), seen=[])
+    return RecordingJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support"], True)]), seen=[])
 
 
 def test_run_judges_passes_today_to_the_answer_and_coverage_judges():
@@ -253,3 +253,132 @@ def test_judge_prompt_hash_covers_the_total_evidence_cap(monkeypatch):
     monkeypatch.setattr(judge_module, "EVIDENCE_TOTAL_CAP", 1)
 
     assert judge_module.judge_prompt_sha256() != before
+
+
+# Claim-checklist scoring (ticket 06): the `answer` Judge lists claims, the code computes the Score.
+
+
+def claim(supported, severity="major", text="c"):
+    return {"text": text, "supported": supported, "severity": severity}
+
+
+def grounding_score(claims, not_found_ok=False):
+    from app.judge import GroundingVerdict
+
+    return GroundingVerdict(claims=claims, not_found_ok=not_found_ok, reason="r").score
+
+
+def test_all_claims_supported_scores_one():
+    assert grounding_score([claim(True), claim(True, "minor")]) == 1.0
+
+
+def test_one_unsupported_major_claim_costs_its_share_and_half_a_point():
+    # 3 of 4 supported = 0.75, minus 0.5 for the major miss.
+    assert grounding_score([claim(True), claim(True), claim(True, "minor"), claim(False)]) == 0.25
+
+
+def test_unsupported_major_claims_floor_the_score_at_zero():
+    assert grounding_score([claim(True), claim(False), claim(False)]) == 0.0
+
+
+def test_minor_misses_only_cost_their_share():
+    assert grounding_score([claim(True), claim(True), claim(True), claim(False, "minor")]) == 0.75
+
+
+def test_no_claims_and_an_honest_not_found_scores_one():
+    assert grounding_score([], not_found_ok=True) == 1.0
+
+
+def test_no_claims_and_a_not_found_the_evidence_contradicts_scores_zero():
+    assert grounding_score([], not_found_ok=False) == 0.0
+
+
+SECRET_CLAIM = "Venda de R$ 1.234,56 para joao@example.com"
+
+
+def checklist_run(caplog, **kw):
+    import logging
+
+    from app.judge import run_judges
+    from app.observability import LogPrivacy
+    from tests.test_observability import FakeJudgeModel, coverage, grounding, lines, verdict
+
+    caplog.set_level(logging.INFO)
+    claims = [claim(True, text="Caixa 1 offline"), claim(False, text=SECRET_CLAIM), claim(False, "minor", text="x")]
+    model = FakeJudgeModel(messages=iter([verdict(1.0), grounding(claims), coverage(["support"], True)]))
+    args = {"message": "Quanto vendi?", "intent": "support", "answer": "R$ 10,00.", "sources": [], "evidence": [],
+            "user_id": "cliente1988", **kw}
+    verdicts = run_judges(model, privacy=LogPrivacy(key=b"k", messages="full"), trace_id="t1", **args)
+    return verdicts, {j["judge_type"]: (lvl, j) for lvl, j in lines(caplog, "judge")}
+
+
+def test_answer_judge_scores_its_claim_checklist_and_flags_below_threshold(caplog):
+    import logging
+
+    verdicts, judged = checklist_run(caplog)
+
+    # 1 of 3 supported, one major miss: 0.333 - 0.5 -> 0.
+    assert verdicts["answer"].score == 0.0
+    level, line = judged["answer"]
+    assert level == logging.WARNING and line["judge_score"] == 0.0
+
+
+def test_answer_judge_log_line_has_claim_counts_never_claim_text(caplog):
+    import json
+
+    _, judged = checklist_run(caplog)
+    _, line = judged["answer"]
+
+    assert (line["claims_total"], line["claims_unsupported"]) == (3, 2)
+    assert "claims" not in line
+    assert "1.234,56" not in json.dumps(line) and "Caixa 1 offline" not in json.dumps(line)
+
+
+def test_multi_step_answer_judge_uses_the_claim_checklist(caplog):
+    verdicts, judged = checklist_run(caplog, plan=PLAN, evidence=PLAN_EVIDENCE)
+
+    assert judged["answer"][1]["claims_total"] == 3
+
+
+def test_answer_judge_is_told_to_list_claims_not_give_a_score():
+    from app.judge import answer_schema
+
+    for kw in ({}, {"intent": "knowledge"}, {"plan": PLAN, "evidence": PLAN_EVIDENCE}):
+        system, _ = build("answer", **kw)
+        assert "List every claim the reply makes" in system and "Score 0-1" not in system
+    assert answer_schema(intent="support", user_id="cliente1988").__name__ == "GroundingVerdict"
+
+
+def test_escalated_anonymous_and_unsupported_replies_keep_the_plain_verdict():
+    from app.judge import answer_schema
+
+    cases = [
+        ({"intent": "human", "handoff": {"summary": "s"}}, "human"),
+        ({"intent": "support", "handoff": {"summary": "s"}}, "support"),
+        ({"intent": "support", "user_id": None}, "support"),
+        ({"intent": "unsupported"}, "unsupported"),
+    ]
+    for kw, _ in cases:
+        args = {"user_id": "cliente1988", **kw}
+        assert answer_schema(**args).__name__ == "Verdict", kw
+        system, _ = build("answer", **kw)
+        assert "Score 0-1" in system and "List every claim" not in system
+    # An anonymous multi-step Plan with a knowledge Step still has claims to check.
+    assert answer_schema(intent="support", user_id=None, plan=PLAN).__name__ == "GroundingVerdict"
+
+
+def test_judge_prompt_hash_covers_the_claims_rule(monkeypatch):
+    import app.judge as judge_module
+
+    before = judge_module.judge_prompt_sha256()
+    monkeypatch.setattr(judge_module, "CLAIMS_RULE", "Other.")
+
+    assert judge_module.judge_prompt_sha256() != before
+
+
+def test_the_model_is_not_asked_for_a_score():
+    from app.judge import GroundingVerdict
+
+    schema = GroundingVerdict.model_json_schema()
+    assert "score" not in schema["properties"]
+    assert {"claims", "not_found_ok", "reason"} <= set(schema["properties"])

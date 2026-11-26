@@ -11,7 +11,7 @@ from app.judge import JUDGES, run_judges
 from app.observability import JsonFormatter, LogPrivacy, emit
 from app.settings import Settings
 from tests.test_chat_api import post, route_to
-from tests.test_observability import FakeJudgeModel, app_for, coverage, lines, verdict
+from tests.test_observability import FakeJudgeModel, app_for, coverage, grounded, lines, verdict
 
 
 def emitted(caplog, text):
@@ -201,7 +201,7 @@ def test_log_messages_full_logs_raw_text_still_capped(caplog):
 def test_judge_reason_is_redacted_and_judges_are_told_not_to_quote_personal_data(caplog):
     caplog.set_level(logging.INFO)
     leaky = "Merchant joao@example.com with CPF 123.456.789-09 was answered."
-    model = FakeJudgeModel(messages=iter([verdict(0.9, leaky), verdict(0.9, leaky), coverage(["knowledge"], True, reason=leaky)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9, leaky), grounded(0.9, leaky), coverage(["knowledge"], True, reason=leaky)]))
 
     run_judges(model, privacy=LogPrivacy(key=b"k"), trace_id="t1", message="hi", intent="knowledge", answer="ok", sources=[], evidence=[])
 
@@ -236,7 +236,7 @@ ANSWER = "enviamos para joao@example.com " + "y" * 600
 def judge_lines(caplog, privacy):
     caplog.clear()
     caplog.set_level(logging.INFO)
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.9)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.9)]))
     run_judges(
         model, privacy=privacy, trace_id="t1", message=MESSAGE, intent="knowledge", answer=ANSWER,
         sources=[], evidence=[],
@@ -267,7 +267,7 @@ def test_judge_line_under_log_messages_full_logs_raw_text_still_capped(caplog):
 
 def test_app_judges_use_the_apps_log_privacy(caplog):
     caplog.set_level(logging.INFO)
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.9)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.9)]))
     app = app_for(
         route_to("knowledge"), judge_enabled=True, judge_model=model,
         log_privacy=LogPrivacy(key=b"k", messages="none"),

@@ -9,9 +9,10 @@ import json
 import logging
 from collections.abc import Sequence
 from datetime import date
+from typing import Literal
 
 from langchain_core.language_models import BaseChatModel
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, computed_field, model_validator
 
 from app.graph import LOGIN_INTENTS, Evidence, Intent, is_multi_step, single_step_plan
 from app.observability import LogPrivacy, emit
@@ -31,6 +32,47 @@ class Verdict(BaseModel):
 
     score: float = Field(ge=0, le=1, description="0 = wrong/bad, 1 = right/excellent")
     reason: str = Field(description="One short sentence explaining the score.")
+
+
+class Claim(BaseModel):
+    """One claim the reply makes."""
+
+    text: str = Field(description="The claim in your own short words, without personal data.")
+    supported: bool = Field(description="True only if the Evidence states it.")
+    severity: Literal["major", "minor"] = Field(
+        description="major: amounts, dates, statuses, codes, eligibility yes/no, procedure steps; else minor."
+    )
+
+
+# Each unsupported major claim costs this much on top of its share of the claims.
+MAJOR_MISS_PENALTY = 0.5
+
+
+class GroundingVerdict(BaseModel):
+    """The claims of the reply, each checked against the Evidence. The score is computed from them."""
+
+    claims: list[Claim] = Field(description="Every claim the reply makes, one fact each.")
+    not_found_ok: bool = Field(
+        description="True when the reply makes no claims and that is honest: it says plainly that nothing was "
+        "found and the Evidence has nothing relevant, or it states no facts at all. False when it says nothing "
+        "was found (or it can't answer) but the Evidence has the answer."
+    )
+    reason: str = Field(description="One short sentence explaining the verdict.")
+
+    @computed_field
+    @property
+    def score(self) -> float:
+        """supported / total, minus `MAJOR_MISS_PENALTY` per unsupported major claim, floored at 0.
+        No claims: 1.0 when `not_found_ok`, else 0.0."""
+        if not self.claims:
+            return 1.0 if self.not_found_ok else 0.0
+        supported = sum(c.supported for c in self.claims)
+        major_misses = sum(not c.supported and c.severity == "major" for c in self.claims)
+        return max(0.0, round(supported / len(self.claims) - MAJOR_MISS_PENALTY * major_misses, 3))
+
+    @property
+    def claims_unsupported(self) -> int:
+        return sum(not c.supported for c in self.claims)
 
 
 class Coverage(Verdict):
@@ -123,7 +165,16 @@ Rate only correctness and grounding of what the reply says. Missing parts are sc
 separate coverage Judge; do not lower the score for omissions.
 """
 
-ANSWER_PROMPT = ANSWER_BASE + "Rubric for Intent '{intent}': {rubric} Score 0-1." + DATE_RULE + NO_PERSONAL_DATA
+# The `answer` Judge's scoring instruction: a claim checklist (`GroundingVerdict`) for a reply
+# whose rubric is about claims; a plain 0-1 Score (`Verdict`) otherwise (see `answer_schema`).
+CLAIMS_RULE = """List every claim the reply makes, one fact each, in your own short words. For each, say
+whether the Evidence supports it and its severity: major for amounts, dates, statuses, codes,
+eligibility yes/no and procedure steps; minor otherwise. Greetings, offers of help and asking the
+visitor to log in are not claims. Set not_found_ok when the reply makes no claims and that is
+honest. The Score is computed from your list; do not give one."""
+SCORE_RULE = "Score 0-1."
+
+ANSWER_PROMPT = ANSWER_BASE + "Rubric for Intent '{intent}': {rubric} {scoring}" + DATE_RULE + NO_PERSONAL_DATA
 
 # A multi-step Plan (ADR 0007): each Step's specialist answered part of the Message with its own
 # tools, so each part is held to that Step's rubric and Evidence, not the primary Intent's.
@@ -134,7 +185,7 @@ the Step whose Agent saw it. Judge each part of the reply by the rubric of the S
 against the Evidence of every Step.
 Rubric per Step:
 {rubrics}
-Score 0-1."""
+{scoring}"""
     + DATE_RULE
     + NO_PERSONAL_DATA
 )
@@ -247,6 +298,24 @@ def answer_rubric(intent: Intent, user_id: str | None) -> str:
     return ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
 
 
+def _claim_shaped(intent: Intent, user_id: str | None) -> bool:
+    """The rubric of this Intent is about the reply's claims (not politeness or a login request)."""
+    return intent != "unsupported" and not (user_id is None and intent in LOGIN_INTENTS)
+
+
+def answer_schema(
+    intent: Intent, user_id: str | None = "", handoff: dict | None = None, plan: Sequence[dict] | None = None, **_
+) -> type[BaseModel]:
+    """The `answer` Judge's output: `GroundingVerdict` (claim checklist, Score computed in code) when
+    the reply is judged on its claims; `Verdict` (the model's 0-1 Score) for an escalated Turn (the
+    Handoff Brief is judged), an anonymous visitor's login reply and an `unsupported` refusal, which
+    aren't claim-shaped. A multi-step Plan uses the checklist if any Step's rubric is about claims."""
+    if handoff is not None:
+        return Verdict
+    agents = [s["agent"] for s in plan] if is_multi_step(plan) else [intent]
+    return GroundingVerdict if any(_claim_shaped(a, user_id) for a in agents) else Verdict
+
+
 def _answer_input(
     message: str,
     intent: Intent,
@@ -266,6 +335,7 @@ def _answer_input(
         rubric = ESCALATION_RUBRIC
     else:
         rubric = answer_rubric(intent, user_id)
+    scoring = CLAIMS_RULE if answer_schema(intent, user_id, handoff, plan) is GroundingVerdict else SCORE_RULE
     plan_line = f"Plan:\n{format_plan(plan, intent)}\n" if per_step else ""
     human = (
         f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\n{plan_line}Reply: {answer}\n"
@@ -280,9 +350,9 @@ def _answer_input(
         )
     if per_step:
         rubrics = "\n".join(f"Step {s['id']} ({s['agent']}): {answer_rubric(s['agent'], user_id)}" for s in plan)
-        system = ANSWER_PLAN_PROMPT.format(rubrics=rubrics)
+        system = ANSWER_PLAN_PROMPT.format(rubrics=rubrics, scoring=scoring)
     else:
-        system = ANSWER_PROMPT.format(intent=intent, rubric=rubric)
+        system = ANSWER_PROMPT.format(intent=intent, rubric=rubric, scoring=scoring)
     return [("system", system), ("human", human)]
 
 
@@ -309,18 +379,32 @@ def judge_prompt_sha256() -> str:
         "anonymous_coverage_rule": ANONYMOUS_COVERAGE_RULE,
         "coverage": COVERAGE_PROMPT,
         "date_rule": DATE_RULE,
+        "claims_rule": CLAIMS_RULE,
+        "score_rule": SCORE_RULE,
+        "major_miss_penalty": MAJOR_MISS_PENALTY,
+        "grounding_schema": GroundingVerdict.model_json_schema(),
         "evidence_cap": EVIDENCE_CAP,
         "evidence_total_cap": EVIDENCE_TOTAL_CAP,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-# Judge Type -> (structured output schema, prompt builder)
+# Judge Type -> (structured output schema, or a function of the Judge inputs picking one; prompt builder)
 JUDGES = {
     "route": (Verdict, _route_input),
-    "answer": (Verdict, _answer_input),
+    "answer": (answer_schema, _answer_input),
     "coverage": (Coverage, _coverage_input),
 }
+
+
+def log_fields(verdict: BaseModel) -> dict:
+    """A verdict's fields for its log line besides the Score and reason. A claim checklist logs
+    counts only: claim text may hold personal data."""
+    if isinstance(verdict, Coverage):
+        return verdict.model_dump(exclude={"score", "reason"})
+    if isinstance(verdict, GroundingVerdict):
+        return {"claims_total": len(verdict.claims), "claims_unsupported": verdict.claims_unsupported}
+    return {}
 
 
 def run_judges(
@@ -338,7 +422,7 @@ def run_judges(
     history: Sequence[dict] = (),
     plan: Sequence[dict] | None = None,
     today: date | None = None,
-) -> dict[str, Verdict]:
+) -> dict[str, Verdict | GroundingVerdict]:
     """Run every Judge Type, log one line each, and return the verdicts by Judge Type.
 
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
@@ -352,29 +436,30 @@ def run_judges(
     """
     texts = privacy.text_fields(message=message, answer=answer)
     verdicts: dict[str, Verdict] = {}
+    inputs = dict(
+        message=message,
+        intent=intent,
+        answer=answer,
+        sources=sources,
+        evidence=evidence,
+        user_id=user_id,
+        handoff=handoff,
+        history=history,
+        plan=plan,
+        today=today,
+    )
     for judge_type, (schema, build_input) in JUDGES.items():
+        if not isinstance(schema, type):
+            schema = schema(**inputs)
         try:
-            verdict = model.with_structured_output(schema, method="function_calling").invoke(
-                build_input(
-                    message=message,
-                    intent=intent,
-                    answer=answer,
-                    sources=sources,
-                    evidence=evidence,
-                    user_id=user_id,
-                    handoff=handoff,
-                    history=history,
-                    plan=plan,
-                    today=today,
-                )
-            )
+            verdict = model.with_structured_output(schema, method="function_calling").invoke(build_input(**inputs))
             if not isinstance(verdict, schema):
                 raise ValueError(f"no verdict returned: {verdict!r}")
         except Exception as exc:
             log.error("judge %s failed trace_id=%s: %r", judge_type, trace_id, exc)
             continue
         verdicts[judge_type] = verdict
-        extra = verdict.model_dump(exclude={"score", "reason"}) if isinstance(verdict, Coverage) else {}
+        extra = log_fields(verdict)
         emit(
             "judge",
             logging.WARNING if verdict.score < FLAG_BELOW else logging.INFO,
