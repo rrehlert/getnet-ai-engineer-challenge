@@ -282,3 +282,16 @@ def test_a_mixed_plan_runs_the_independent_step_on_the_web_agent_and_the_depende
     assert result["plan_type"] == "dependent"
     assert result["answer"] == "the one reply"
     assert result["tokens"] == 1 + 7 * 3 + 3
+
+
+def test_every_step_specialist_gets_the_request_date_from_the_state():
+    from datetime import date
+
+    knowledge, support, knowledge_corpus = (
+        fake_specialist("knowledge"), fake_specialist("support"), fake_specialist("knowledge_corpus"))
+    graph = build_graph(SUPPORT_THEN_KNOWLEDGE, knowledge, support, synthesizer=FakeSynthesizer(),
+                        knowledge_corpus=knowledge_corpus)
+
+    graph.invoke({"message": "Caixa 1 Wi-Fi?", "user_id": "cliente1988", "history": [], "today": date(2026, 11, 2)})
+
+    assert [c["today"] for c in support.calls + knowledge_corpus.calls] == [date(2026, 11, 2)] * 2

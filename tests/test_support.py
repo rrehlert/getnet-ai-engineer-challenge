@@ -93,6 +93,18 @@ def test_yesterdays_settlements_with_dated_prompt_and_profile():
     assert '"net_amount": 1817.26, "expected_date": "2026-10-30", "status": "scheduled"' in out.content
 
 
+def test_the_request_date_in_the_state_wins_over_the_clock():
+    model = scripted(call("get_settlement_schedule"), final("ok"))
+    support = make_support(model, today=lambda: TODAY)
+
+    support({"message": "Quando cai?", "user_id": "cliente1988", "today": date(2026, 11, 2)})
+
+    prompt = model.seen[0][0].content
+    assert "2026-11-02 (Monday)" in prompt and '"yesterday" is 2026-11-01' in prompt
+    [out] = tool_outputs(model)
+    assert '"sale_date": "2026-11-01"' in out.content  # account data resolved for the same date
+
+
 def test_unknown_merchant_cannot_call_account_tools():
     # Even if the model tries, no account tool is offered or executed; escalate_to_human is its only tool.
     model = scripted(call("get_settlement_schedule"), final("Account cliente9999 not found."))

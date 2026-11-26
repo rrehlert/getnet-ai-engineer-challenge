@@ -184,6 +184,15 @@ def test_prompt_includes_todays_date():
     assert update["steps"] == ["knowledge"]
 
 
+def test_the_request_date_in_the_state_wins_over_the_clock():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "x", "user_id": "u", "today": date(2026, 12, 24)})
+
+    system = model.seen[0][0].content
+    assert "2026-12-24 (Thursday)" in system and "2026-10-30" not in system
+
+
 def test_evidence_records_every_tool_output_in_order_including_chunks_below_threshold():
     web = lambda q: [{"title": "Clima", "href": "https://w/clima", "body": "28 °C"}]  # noqa: E731
     model = scripted(call("search_corpus", "pix", "c1"), call("web_search", "clima", "c2"), final("ok"))

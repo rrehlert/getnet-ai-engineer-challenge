@@ -242,6 +242,31 @@ def test_reviewed_of_a_conversation_operators_cannot_see_is_404(store):
     assert client.post(f"/operator/conversations/{cid}/reviewed", headers=operator(client)).status_code == 404
 
 
+def test_the_agents_and_the_judges_get_the_same_date_once_per_request(store):
+    from datetime import UTC
+
+    from app.auth import AuthSettings
+    from tests.test_auth import SECRET
+
+    ticks = iter(datetime(2026, 11, 11, 23, 59, tzinfo=UTC) + timedelta(days=i) for i in range(100))
+    seen = []
+
+    def knowledge(state):
+        seen.append(state["today"])
+        return {"answer": "a", "steps": ["knowledge"], "tokens": 1}
+
+    model = judge_model()
+    graph = build_graph(fake_route("knowledge"), knowledge, fake_specialist("support"))
+    a = AuthSettings(secret=SECRET, demo_login=True, clock=lambda: next(ticks))  # a new day on every read
+    client = TestClient(make_app(graph=graph, store=store, judge_enabled=True, judge_model=model, auth=a))
+
+    chat(client, "What is Get Smart?")
+
+    [today] = seen
+    _route, (_system, human), _coverage = model.seen
+    assert f"Today: {today.isoformat()}" in human.content
+
+
 @pytest.mark.parametrize(("method", "path"), [("get", "/operator/review"), ("post", "/operator/conversations/x/reviewed")])
 def test_review_endpoints_need_the_operator_role(store, method, path):
     client = TestClient(make_app(store=store))

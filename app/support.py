@@ -154,6 +154,8 @@ def support_prompt(request: ModelRequest) -> str:
 
 
 def make_support(model: BaseChatModel, today: Callable[[], date] = date.today) -> Node:
+    """The Customer Support Agent node. Account data and the prompt's dates are resolved for the
+    state's `today` (the request's date), falling back to the `today` clock."""
     def agent(tools: list):
         return create_agent(
             model,
@@ -176,7 +178,8 @@ def make_support(model: BaseChatModel, today: Callable[[], date] = date.today) -
         if user_id is None:
             # The graph sends anonymous visitors to the login reply; never read an account without one.
             raise ValueError("Customer Support Agent needs a Merchant")
-        ctx = SupportContext(user_id=user_id, today=today())
+        # The request's date (graph state) when given, so the Judges see the same one; else the clock.
+        ctx = SupportContext(user_id=user_id, today=state.get("today") or today())
         known = ctx.user_id in load_merchants(ctx.today)
         runner = with_tools if known else without_tools
         out = runner.invoke({"messages": conversation_messages(state)}, context=ctx)
