@@ -328,6 +328,7 @@ def create_app(
             handoff=brief,
             history=history,
             plan=result.get("plan"),
+            today=get_auth().clock().date(),
         )
         answer = verdicts.get("answer")
         # Only the `answer` Score flags; never a Mode change, never blocks the Merchant (ADR 0006).

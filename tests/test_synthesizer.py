@@ -3,7 +3,7 @@
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 
 from app.graph import build_graph
-from app.synthesizer import MISSING_PARTS_RULE, make_synthesizer
+from app.synthesizer import MISSING_PARTS_RULE, dropped_facts, make_synthesizer
 from tests.test_executor import fake_specialist, plan_route
 
 
@@ -42,7 +42,7 @@ def test_one_call_with_every_step_sub_question_and_answer_then_the_conversation(
     update = make_synthesizer(model)(STATE)
 
     assert update == {"answer": "Caixa 1 is offline because X. For Wi-Fi, do Y.", "steps": ["synthesizer"],
-                      "tokens": 11}
+                      "tokens": 11, "synth_dropped_facts": 0}
     [messages] = model.seen
     system, *conversation = messages
     assert isinstance(system, SystemMessage)
@@ -82,3 +82,94 @@ def test_an_empty_model_reply_is_no_reply():
 
     assert update["answer"] == ""
     assert update["tokens"] == 11
+
+
+def test_the_prompt_keeps_every_support_fact_and_puts_the_diagnosis_before_the_procedure():
+    # A scripted fake can't judge quality: this checks the rules reach the model.
+    model = FakeChatModel()
+
+    make_synthesizer(model)(STATE)
+
+    text = model.seen[0][0].text
+    assert "Keep every concrete fact from the Customer Support part" in text
+    for kind in ("amounts", "dates", "statuses", "signal", "battery", "codes", "hints"):
+        assert kind in text
+    assert "never drop facts" in text
+    assert "diagnosis before the general procedure" in text
+    assert "only supports 2.4 GHz" in text
+
+
+ESCALATED = {**STATE, "step_results": {
+    1: {**STATE["step_results"][1], "answer": "", "escalation_reason": "terminal blocked"},
+    2: STATE["step_results"][2],
+}}
+
+
+def test_an_escalated_part_is_marked_as_handed_over_not_as_unanswered():
+    model = FakeChatModel()
+
+    make_synthesizer(model)(ESCALATED)
+
+    text = model.seen[0][0].text
+    part_1 = text[text.index("Part 1"):text.index("Part 2")]
+    assert "(no answer)" not in part_1
+    assert "handed over to a person" in part_1
+    assert "don't say you couldn't find" in text
+
+
+SUPPORT_ANSWER = ("Caixa 1 has been offline since 24/11; Wi-Fi signal weak (1 of 4 bars). It only supports "
+                  "2.4 GHz. Declined R$ 1.817,26 (code 51): ask the customer for another card or Pix.")
+
+
+def test_no_dropped_facts_when_the_reply_keeps_them_in_another_language_and_number_format():
+    reply = ("A Caixa 1 está offline desde 24/11, com sinal Wi-Fi fraco (1 de 4 barras); ela só aceita 2,4 GHz. "
+             "Recusa de R$ 1.817,26 (código 51): peça outro cartão ou Pix. Para configurar o Wi-Fi: Menu > Wi-Fi.")
+
+    assert dropped_facts(SUPPORT_ANSWER, reply) == []
+
+
+def test_dropped_facts_are_the_numbers_and_known_hints_missing_from_the_reply():
+    reply = "Caixa 1 está offline desde 24/11. Para configurar o Wi-Fi: Menu > Wi-Fi. Recusa de R$ 1,817.26."
+
+    assert dropped_facts(SUPPORT_ANSWER, reply) == ["4", "2.4", "51", "weak", "GHz", "another card", "Pix"]
+
+
+WITH_FACTS = {**STATE, "step_results": {
+    1: {**STATE["step_results"][1], "answer": "Offline since 24/11; it only supports 2.4 GHz."},
+    2: {**STATE["step_results"][2], "answer": "Menu > Wi-Fi, pick a 5 GHz or 2.4 GHz network."},
+}}
+
+
+def test_the_reply_counts_and_warns_about_dropped_support_facts_but_is_kept(caplog):
+    update = make_synthesizer(FakeChatModel(reply="A Caixa está offline. Wi-Fi: Menu > Wi-Fi."))(WITH_FACTS)
+
+    assert update["answer"] == "A Caixa está offline. Wi-Fi: Menu > Wi-Fi."
+    assert update["synth_dropped_facts"] == 3  # 24/11, 2.4, GHz; the Knowledge part's 5 GHz isn't checked
+    assert "Synthesizer dropped 3 Customer Support fact(s)" in caplog.text
+    assert "24/11" not in caplog.text  # the count only
+
+
+def test_no_dropped_facts_count_zero_and_no_warning(caplog):
+    update = make_synthesizer(FakeChatModel(reply="Offline desde 24/11; só 2,4 GHz. Menu > Wi-Fi."))(WITH_FACTS)
+
+    assert update["synth_dropped_facts"] == 0
+    assert "dropped" not in caplog.text
+
+
+def test_an_escalated_support_step_has_no_facts_to_drop():
+    update = make_synthesizer(FakeChatModel(reply="Wi-Fi: Menu > Wi-Fi."))(ESCALATED)
+
+    assert update["synth_dropped_facts"] == 0
+
+
+def test_the_prompt_keeps_differing_values_hedges_and_procedure_steps_as_the_answers_give_them():
+    # Grounding rules (ticket 08); a scripted fake can't judge quality: this checks the rules reach the model.
+    model = FakeChatModel()
+
+    make_synthesizer(model)(STATE)
+
+    text = model.seen[0][0].text
+    assert "values that differ" in text and "keep them all with their sources" in text
+    assert "keep each menu path as the part that gave it" in text
+    assert "don't turn it into a yes or no" in text
+    assert "a comparison" in text and "one side" in text

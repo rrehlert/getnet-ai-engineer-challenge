@@ -359,3 +359,26 @@ def test_request_tools_never_list_workflow_nodes(caplog):
     [(_, line)] = lines(caplog, "request")
     assert line["replanned"] is True
     assert set(line["tools"]) == {"search_corpus"}
+
+
+def test_request_line_has_the_synthesizers_dropped_facts_count(caplog):
+    from app.synthesizer import make_synthesizer
+    from tests.test_chat_api import plan_to
+    from tests.test_synthesizer import FakeChatModel
+
+    # The Support answer is "Account cliente1988"; the reply leaves out 1988.
+    graph = build_graph(plan_to("support", "knowledge"), knowledge, support, knowledge_corpus=knowledge,
+                        synthesizer=make_synthesizer(FakeChatModel(reply="Your account; Get Smart has a touchscreen.")))
+    caplog.set_level(logging.INFO)
+    post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False)))
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["synth_dropped_facts"] == 1
+
+
+def test_one_step_request_line_has_no_dropped_facts_count(caplog):
+    caplog.set_level(logging.INFO)
+    post(TestClient(app_for(route_to("knowledge"))))
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["synth_dropped_facts"] is None
