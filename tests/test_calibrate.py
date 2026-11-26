@@ -1,6 +1,6 @@
 import pytest
 
-from scripts.calibrate import agreement, cohen_kappa
+from scripts.calibrate import agreement, cohen_kappa, sample
 
 
 def test_kappa_is_one_on_perfect_agreement():
@@ -133,3 +133,61 @@ def test_agreement_with_two_labellers_adds_human_human_kappa():
 def test_agreement_with_one_labeller_has_no_human_human_kappa():
     results = {"runs": [run("a", answer_score=1.0)]}
     assert agreement(results, [label("a.1", "pass", 1)])["human_human"] is None
+
+
+def full_run(scenario, run_no=1, *, intent="support", plan_type="single", score=1.0, facts_ok=True,
+             user_id="m1", handoff=None, error=None):
+    """A run record with the Judges' inputs, as the runner writes it since records keep Evidence."""
+    return {
+        **run(scenario, run_no, answer_score=score, error=error, intent=intent, plan_type=plan_type,
+              facts_ok=facts_ok, user_id=user_id, handoff=handoff),
+        "sources": [f"https://example.com/{scenario}"],
+        "evidence": [{"tool": "search_corpus", "content": f"evidence {scenario}"}],
+        "today": "2026-11-25",
+    }
+
+
+def pool():
+    """Many common runs plus one rare run per stratum the sample must still contain."""
+    runs = []
+    for i in range(30):
+        runs.append(full_run(f"k{i}", intent="knowledge", score=0.25 if i % 3 else 1.0, facts_ok=None))
+        runs.append(full_run(f"s{i}", score=0.5 if i % 2 else 1.0))
+    runs += [
+        full_run("par", plan_type="parallel"),
+        full_run("dep", plan_type="dependent", score=0.0, facts_ok=True),  # the harsh 0.0 with facts passing
+        full_run("anon", intent="support", user_id=None),
+        full_run("esc", intent="human", handoff={"summary": "x"}),
+        full_run("err", error="rate_limited"),
+    ]
+    return {"runs": runs}
+
+
+def test_sample_is_stratified():
+    items = sample(pool(), n=40, seed=1)
+    ids = {item["id"] for item in items}
+    assert len(items) == 40
+    assert {"par.1", "dep.1", "anon.1", "esc.1"} <= ids  # every plan type, every Intent, the 0.0-facts-pass case
+    assert "err.1" not in ids  # a failed run has no reply to label
+    assert any(i.startswith("k") for i in ids) and any(i.startswith("s") for i in ids)
+
+
+def test_sample_leaks_no_judge_score():
+    for item in sample(pool(), n=40):
+        assert set(item) == {"id", "message", "reply", "evidence", "sources", "today"}
+    item = next(i for i in sample(pool(), n=40) if i["id"] == "dep.1")
+    assert item["reply"] == "reply dep"
+    assert item["evidence"] == [{"tool": "search_corpus", "content": "evidence dep"}]
+    assert item["sources"] == ["https://example.com/dep"]
+    assert item["today"] == "2026-11-25"
+
+
+def test_sample_is_reproducible_and_capped_by_the_pool():
+    assert sample(pool(), n=40, seed=3) == sample(pool(), n=40, seed=3)
+    assert len(sample(pool(), n=500)) == 64  # every answered run
+
+
+def test_sample_refuses_records_without_evidence():
+    old = {"runs": [run("a", answer_score=1.0)]}  # from before records kept Evidence
+    with pytest.raises(ValueError, match="Evidence"):
+        sample(old, n=40)

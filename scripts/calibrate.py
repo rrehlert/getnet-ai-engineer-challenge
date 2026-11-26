@@ -7,6 +7,7 @@ Usage:
 """
 
 import math
+import random
 from collections import Counter
 from collections.abc import Sequence
 
@@ -121,6 +122,81 @@ def agreement(results: dict, labels: Sequence[dict], labeller: str | None = None
         ],
         "human_human": human_human(labels),
     }
+
+
+def _answered(results: dict) -> list[dict]:
+    """Runs with a reply and an `answer` verdict; refuses records from before they kept Evidence."""
+    runs = [r for r in results.get("runs", []) if r.get("error") is None and "answer" in r.get("verdicts", {})]
+    if any("evidence" not in r for r in runs):
+        raise ValueError("records lack the stored Evidence (a run from before records kept it): nothing to label against")
+    return runs
+
+
+def answer_category(record: dict) -> str:
+    """Which `answer` Judge rubric applies: escalated (Handoff Brief), anonymous (no Merchant), else the Intent."""
+    if record.get("handoff") is not None:
+        return "escalated"
+    if record.get("user_id") is None:
+        return "anonymous"
+    return record["intent"]
+
+
+def _strata(record: dict) -> set[tuple[str, str]]:
+    score = record["verdicts"]["answer"]["score"]
+    strata = {
+        ("plan_type", record.get("plan_type") or "single"),
+        ("category", answer_category(record)),
+        ("outcome", judge_outcome(score)),
+    }
+    if score == 0 and record.get("facts_ok") is True:
+        strata.add(("outcome", "zero_with_facts_passing"))
+    return strata
+
+
+def _item(record: dict) -> dict:
+    """What a labeller sees: no Judge Score, no Judge reason."""
+    return {
+        "id": item_id(record),
+        "message": record["message"],
+        "reply": record["answer"],
+        "evidence": record["evidence"],
+        "sources": record["sources"],
+        "today": record["today"],
+    }
+
+
+def sample(results: dict, n: int = 40, seed: int = 0) -> list[dict]:
+    """About `n` answered runs to label, shuffled, holding every plan type, every `answer` rubric
+    category (Intent, escalated, anonymous) and every Judge outcome (pass, fail, 0.0 with facts passing).
+
+    First one run per stratum value still missing (greedy, the run covering most missing values),
+    then round-robin over (plan type, category, outcome) cells, preferring scenarios not yet picked.
+    """
+    rng = random.Random(seed)
+    runs = _answered(results)
+    rng.shuffle(runs)
+    picked: list[dict] = []
+    missing = set().union(*(_strata(r) for r in runs)) if runs else set()
+    while missing and len(picked) < n:
+        best = max((r for r in runs if r not in picked), key=lambda r: len(_strata(r) & missing))
+        picked.append(best)
+        missing -= _strata(best)
+    cells: dict[tuple, list[dict]] = {}
+    for r in runs:
+        if r not in picked:
+            key = tuple(sorted(s for s in _strata(r) if s[1] != "zero_with_facts_passing"))
+            cells.setdefault(key, []).append(r)
+    queues = list(cells.values())
+    while len(picked) < n and any(queues):
+        for queue in queues:
+            if not queue or len(picked) >= n:
+                continue
+            seen = {r["scenario"] for r in picked}
+            fresh = next((r for r in queue if r["scenario"] not in seen), queue[0])
+            queue.remove(fresh)
+            picked.append(fresh)
+    rng.shuffle(picked)
+    return [_item(r) for r in picked]
 
 
 def human_human(labels: Sequence[dict]) -> dict | None:
