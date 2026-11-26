@@ -1,6 +1,6 @@
 # Spec: Answer quality (Judge calibration + reply fixes)
 
-Status: needs-triage
+Status: needs-triage (implemented 2026-11-26, session 7: tickets 01, 02, 04–09, 11 done on `answer-quality`; 03 human labels and 10 re-run open; thresholds not fixed yet)
 
 Vocabulary: `GLOSSARY.md` (Judge, Judge Type, Judge Score, Evidence, Plan, Step, Synthesizer). Decisions: `docs/adr/0007`. Builds on: eval runner (`scripts/eval.py`), orchestration run `16fb291` (`evals/results/20261125T214947Z.json`).
 Origin: external review 8.4 (`private/rrehlert_getnet_ai_engineer_challenge_8.4.md`), gap 3 "Semantic Quality impede 9+" and gap 4 "Judge não possui human calibration".
@@ -81,7 +81,7 @@ Follow the orchestration pattern: a feature log `ANSWER_QUALITY_RUN_DIARY.md` wi
 
 ### Code review fixes
 
-Off the clock; all fakes, no LLM or web calls.
+On the clock (merged 16:47:46, session 7); all fakes, no LLM or web calls.
 
 - **Calibration threshold:** `scripts/calibrate.py` imports `FLAG_BELOW` from `app/judge.py` (no own `JUDGE_PASS`); test pins Judge pass to it.
 - **Shared helpers:** `scripts/formatting.py` holds `rate` (`empty` arg: eval aggregates keep 0, agreement stats None), `pct`, `num`, `display`, `ROOT`; both scripts use them. Missing values print `n/a` in the eval summary too (was `-`); the delta columns (`_signed`, `_points`) keep `-`. One `_judged` filter in calibrate (used by `agreement` and `_answered`).

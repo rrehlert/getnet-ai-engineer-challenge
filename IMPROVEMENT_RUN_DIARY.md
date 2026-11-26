@@ -26,6 +26,7 @@ Order: **A. Fixes → B. Core → C. QoL/extras**. One spec per feature under `.
 | `human-takeover` | B4. Human takeover of conversations, Escalator agent, operator API, audit. **Done** (sessions 4–5) |
 | `demo-clients` | C1–C3. Merchant and Operator frontends (one static page), live events panel, more mock data. **Done** (session 5). CLI helper (C4) dropped, SSE (C5) out |
 | `multi-intent-orchestration` | B5, expanded (replaces `multi-intent-router`; threshold met in the baseline). Router Agent outputs a Plan of Steps → Executor (parallel or Support → Knowledge) → Synthesizer → Critic with at most 1 Replan; escalation across Steps; eval for orchestration |
+| `answer-quality` | After the 8.4 feedback's gaps 3–4: eval records keep Evidence + re-judge, human calibration tooling (κ), Judge fixes (Today, scope, rubric/cap per Step, claim checklist), reply fixes (Synthesizer facts, grounding rules), retrieval misses, narrower dependent Plans. **Implemented** (session 7); 03 labels and 10 re-run open |
 
 Decisions adopted at the start:
 
@@ -43,6 +44,7 @@ Decisions adopted at the start:
 | 4 | 2026-11-11 22:22:54 | 23:05:33 | 42m39s | 3h25m14s | `improve-s4-start`, `improve-s4-stop` |
 | 5 | 2026-11-12 16:10:45 | 18:54:35 | 1h51m59s (pause 17:23:09–18:15:00) | 5h17m13s | `improve-s5-start`, `improve-s5-stop` |
 | 6 | 2026-11-25 16:07:39 | 19:16:46 | 2h38m35s (pause 17:40:44–18:11:16) | 7h55m48s | `improve-s6-start`, `improve-s6-stop` |
+| 7 | 2026-11-26 16:03:52 | 16:47:46 | 43m54s | 8h39m42s | `improve-s7-start`, `improve-s7-stop` |
 
 ## Checkpoints
 
@@ -69,6 +71,9 @@ Decisions adopted at the start:
 | `improve+420m` | `e796657` | 7h00m | 01–06 merged, code review fixes (541 tests); diaries. Live check not started (pause 17:40:44–18:11:16) |
 | `improve+450m` | `16fb291` | 7h30m | 07 live check done; fixes: dependent Plan for a how-to about the Merchant's terminal, dependent Knowledge searches the Corpus first |
 | `improve-s6-stop` | `16fb291` | 7h56m | 07 eval: all 4 thresholds pass (Mixed incomplete 92% → 40%) |
+| `improve+480m` | `75010bb` | 8h00m | Session 7 start; `answer-quality` tickets being written (first commit 16:14:52) |
+| `improve+510m` | `66221df` | 8h30m | `answer-quality` 01, 02, 04–09, 11 merged (632 tests); code review under way |
+| `improve-s7-stop` | `0df0d56` | 8h40m | Code review fixes merged (648 tests). 03 (human labels) and 10 (re-run) open; no eval run |
 
 ## Sessions
 
@@ -381,3 +386,31 @@ Feature log (problem, design, grilling decisions, waves, live check, eval vs thr
 Checkpoint evals: the ticket 07 eval (`16fb291`, 18:49–19:04) is the session's eval; none at +330m..+420m (no orchestration code to test live before 07).
 
 Off the clock: README (orchestration, `/chat` fields, eval by plan type, limitations), both diaries, ticket 07 and spec closed, merge into `main`.
+
+### Session 7 — 2026-11-26
+
+Goal: `answer-quality` (the 8.4 feedback's gap 3 "Semantic Quality" and gap 4 "Judge não possui human calibration"). Before the clock (off the clock, no repo changes): analysis of every `answer` Judge Score below 0.5 in the orchestration run. Most low scores were Judge false fails (no current date, R$ rule on non-money questions, omissions penalised, web search called off-topic, single-Intent rubric on multi-Step replies, 6000-char total Evidence cap).
+
+Done (clock started 16:03:52, reconstructed: the first ticket file's creation time, since specs and tickets count on the clock; tag `improve-s7-start` on `75010bb`). Implemented with `/implement-spec`: one implementer subagent per ticket in its own worktree, TDD, fakes only (no LLM or web calls), merged `--no-ff` into the integration branch `answer-quality`. The human was away; live acceptance items are deferred to ticket 10.
+
+| Time | Commit | What |
+|---|---|---|
+| 16:03:52 | — | Clock start; spec + tickets 01–11 written |
+| 16:14:52 | `d8be163` | Spec + tickets committed on `answer-quality` |
+| 16:19:26 | `ba7cee8` | 07 merged: Synthesizer keeps every Support fact; dropped-facts signal (554 tests) |
+| 16:19:55 | `229d01b` | 01 merged: eval records keep Evidence; `--rejudge`; Judge prompt hash |
+| 16:20:50 | `e463d31` | 11 merged: narrower dependent Plans; action + product → `support`; plan accuracy with plan type; scenario 25 |
+| 16:23:46 | `7b921c3` | 08 merged: reply grounding rules (conflicting figures, procedures only from Evidence, no overclaims) |
+| 16:24:04 | `406edc1` | 04 merged: Judge gets Today; R$ rule only for money; no omission penalty; web-search scope |
+| 16:25:38 | `5a70e28` | 09 merged: heading prefix on Chunks, `TOP_K` 4→6; recall@4 13/14, recall@6 14/14 |
+| 16:27:25 | `cf95fb9` | 02 merged: `scripts/calibrate.py` (sample, label, report: κ, false-pass/false-fail, Spearman) |
+| 16:29:05 | `baba463` | 05 merged: rubric per Step, Evidence cap per Step (6000) + total 18000 |
+| 16:34:26 | `66221df` | 06 merged: claim-checklist scoring (score computed in code) (632 tests) |
+| 16:47:46 | `0df0d56` | Code review fixes merged (648 tests). **Clock stop** (tag `improve-s7-stop`) |
+
+Feature log (findings, decisions, deferred items, open questions): [`ANSWER_QUALITY_RUN_DIARY.md`](ANSWER_QUALITY_RUN_DIARY.md).
+
+- Checkpoint evals: none. No real model was called this session (the human was away; ticket 10 runs the eval).
+- Rule breach, recorded: commit `2fcc4d2` (ticket 09) puts README changes in the same commit as code. It was not rewritten (no rebase/amend rule).
+
+Off the clock: both diaries, spec status, ticket 03/10 notes, worktree cleanup. `answer-quality` is **not** merged into `main` (waits for the human review).
