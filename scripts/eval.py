@@ -1,12 +1,13 @@
 """In-process eval runner: every scenario of `evals/scenarios.json`, `EVAL_RUNS` times each.
 
-Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE]
+Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE] [--labels [FILE]]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
 with Evidence, measures retrieval recall@k (k = TOP_K) on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
 `--retrieval-only` measures just recall@k against the Corpus index (no LLM key needed).
 `--rejudge` re-scores a results file's stored replies with the current Judges (no graph).
+`--labels` adds a `calibration` block: the `answer` Judge vs human labels (`scripts/calibrate.py`).
 """
 
 import argparse
@@ -31,6 +32,7 @@ from app.judge import EVIDENCE_CAP, JUDGES, evidence_chars, judge_prompt_sha256,
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
+from scripts.calibrate import LABELS, calibration, format_agreement
 from scripts.retrieval import (
     RETRIEVAL_SET,
     format_retrieval,
@@ -777,14 +779,30 @@ def format_comparison(results: dict, baseline: dict | None) -> str:
     return "\n".join(lines)
 
 
-def report(results_path: Path, *, baseline_path: Path = BASELINE, save_baseline: bool = False) -> str:
-    """Summary plus comparison against the baseline file; then optionally make this run the baseline."""
+def report(
+    results_path: Path,
+    *,
+    baseline_path: Path = BASELINE,
+    save_baseline: bool = False,
+    labels_path: Path | None = None,
+) -> str:
+    """Summary plus comparison against the baseline file; then optionally make this run the baseline.
+
+    With `labels_path` (human labels, `scripts/calibrate.py`), the `answer` Judge's agreement with the
+    labels is printed and kept in the results file as its `calibration` block.
+    """
     raw = results_path.read_text(encoding="utf-8")
     results = json.loads(raw)
+    if labels_path is not None:
+        results["calibration"] = calibration(results, labels_path)
+        raw = json.dumps(results, ensure_ascii=False, indent=2)
+        results_path.write_text(raw, encoding="utf-8")
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else None
     text = format_summary(results) + "\n\n" + format_comparison(results, baseline)
     if "runs" in results:
         text += "\n\n" + format_success_checks(success_checks(results, baseline))
+    if labels_path is not None:
+        text += "\n\ncalibration\n" + format_agreement(results["calibration"])
     if save_baseline:
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(raw, encoding="utf-8")
@@ -809,9 +827,15 @@ def main(argv: list[str] | None = None) -> int:
         "--rejudge", type=Path, metavar="RESULTS_FILE",
         help="re-score the stored replies of a results file with the current Judges on JUDGE_MODEL (no graph)",
     )
+    parser.add_argument(
+        "--labels", type=Path, nargs="?", const=LABELS, metavar="LABELS_FILE",
+        help=f"add the answer Judge's agreement with human labels (default {_display(LABELS)})",
+    )
     args = parser.parse_args(argv)
     if args.rejudge and args.retrieval_only:
         parser.error("--rejudge and --retrieval-only are exclusive")
+    if args.labels and args.retrieval_only:
+        parser.error("--labels and --retrieval-only are exclusive")
 
     logging.basicConfig(level=logging.WARNING)
     if args.rejudge:
@@ -823,7 +847,7 @@ def main(argv: list[str] | None = None) -> int:
             judge_model=make_chat_model(settings, settings.judge_model),
             judge_model_name=settings.judge_model,
         )
-        print(report(path, save_baseline=args.save_baseline))
+        print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
         print(f"\nresults: {_display(path)}")
         return 0
 
@@ -845,7 +869,7 @@ def main(argv: list[str] | None = None) -> int:
         judge_model_name=settings.judge_model,
         index=index,
     )
-    print(report(path, save_baseline=args.save_baseline))
+    print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
     print(f"\nresults: {_display(path)}")
     return 0
 
