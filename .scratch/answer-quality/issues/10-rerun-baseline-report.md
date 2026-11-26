@@ -23,3 +23,7 @@
 - [ ] 2×2 Judge/replies table
 - [ ] κ table
 - [ ] Baseline committed; tests green
+
+## Comments
+
+- (orchestrator, during implementation) `20261125T214947Z.json` stores no Evidence, so `--rejudge` refuses it. For the "old replies × new Judge" cell: run the eval once on the pre-fix reply code with ticket 01's record fields (e.g. a throwaway branch at `16fb291` + merge of ticket 01 only, old Judge), then `--rejudge` that file on `answer-quality`. Or drop the cell and say why.
