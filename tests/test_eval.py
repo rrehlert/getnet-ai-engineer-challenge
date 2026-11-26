@@ -862,6 +862,21 @@ def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
     assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
 
 
+def test_the_graph_gets_the_recorded_date_called_once_per_run(tmp_path):
+    seen = []
+    days = iter([date(2026, 11, 11), date(2026, 11, 12)])
+
+    class DateGraph:
+        def invoke(self, state):
+            seen.append(state["today"])
+            return {"intent": "knowledge", "answer": "a", "tokens": 1}
+
+    _, results = run_eval_with(tmp_path, graph=DateGraph(), runs=1, today=lambda: next(days))
+
+    assert seen == [date(2026, 11, 11), date(2026, 11, 12)]
+    assert [r["today"] for r in results["runs"]] == ["2026-11-11", "2026-11-12"]
+
+
 class TwoStepEvidenceGraph:
     """Two Steps of 5000 characters of Evidence each: over 6000 in total, under the per-Step cap."""
 
@@ -957,3 +972,19 @@ def test_rejudge_refuses_a_results_file_without_stored_evidence(tmp_path):
 
     with pytest.raises(ValueError, match="Evidence"):
         rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+
+def test_rejudge_recomputes_evidence_size_and_truncation_with_the_current_caps(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    monkeypatch.setattr(judge_module, "EVIDENCE_CAP", 100)
+    evidence = [{"tool": "search_corpus", "content": "x" * 500}]
+    # Stored under older, larger caps: not truncated then.
+    source = results_file(tmp_path, [stored("01", "Get Smart has a touchscreen.", evidence=evidence,
+                                            evidence_chars=1, evidence_truncated=False)])
+
+    path = rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+    [rejudged] = json.loads(path.read_text())["runs"]
+    assert rejudged["evidence_chars"] > 500
+    assert rejudged["evidence_truncated"] is True

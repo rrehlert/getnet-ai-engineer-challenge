@@ -348,6 +348,11 @@ def _judge(judge_model: Any, privacy: LogPrivacy, record: Record) -> dict:
     return {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
 
 
+def _evidence_size(evidence: list) -> dict:
+    """`evidence_chars` (before the Judge caps) and `evidence_truncated` (a cap cut some), with the current caps."""
+    return {"evidence_chars": evidence_chars(evidence), "evidence_truncated": evidence_truncated(evidence)}
+
+
 def _run_once(
     graph: Any,
     judge_model: Any,
@@ -377,16 +382,18 @@ def _run_once(
         "evidence_chars": 0,
         "evidence_truncated": False,
         "handoff": None,
-        # The date the graph resolves account data and "today" for (Agents default to `date.today`).
-        "today": today().isoformat(),
+        "today": None,  # set below: the date given to the graph
         "verdicts": {},
         "tokens": 0,
         "error": None,
     }
+    # One date per run: the graph's Agents resolve account data and "today" for it, and the Judges get it.
+    day = today()
+    record["today"] = day.isoformat()
     started = time.perf_counter()
     try:
         # The Merchant (None: anonymous visitor) goes straight into graph state, no HTTP or token.
-        result = graph.invoke({"message": scenario.message, "user_id": scenario.user_id})
+        result = graph.invoke({"message": scenario.message, "user_id": scenario.user_id, "today": day})
     except Exception as exc:
         record["error"] = provider_error_code(exc) if is_provider_error(exc) else f"error: {exc!r}"
         result = {}
@@ -410,8 +417,7 @@ def _run_once(
         record.update(
             sources=result.get("sources", []),
             evidence=evidence,
-            evidence_chars=evidence_chars(evidence),
-            evidence_truncated=evidence_truncated(evidence),
+            **_evidence_size(evidence),
             handoff=result.get("handoff"),
         )
         record["verdicts"] = _judge(judge_model, privacy, record)
@@ -436,8 +442,8 @@ def run_eval(
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@k on `retrieval_set`. `today` is the date
-    provider the graph's Agents use, recorded per run.
+    With an `index`, the results also carry recall@k on `retrieval_set`. `today` gives each
+    run's date: it goes into the graph state (the Agents use it) and is recorded for the Judges.
     """
     now = now or datetime.now(UTC)
     raw = Path(dataset).read_bytes()
@@ -491,7 +497,8 @@ def rejudge(
     """Re-score the stored replies of a results file with the current Judges; no graph, no reply calls.
 
     Each answered record is judged again on its stored inputs (Message, Intent, reply, Sources,
-    Evidence, Merchant, Handoff Brief, Plan); failed runs stay unjudged. Aggregates are recomputed and
+    Evidence, Merchant, Handoff Brief, Plan, Today); `evidence_chars` / `evidence_truncated` are
+    recomputed with the current Evidence caps. Failed runs stay unjudged. Aggregates are recomputed and
     a new results file is written, its metadata marked `rejudged_from` with the current Judge prompt hash.
     """
     now = now or datetime.now(UTC)
@@ -502,7 +509,11 @@ def rejudge(
     privacy = LogPrivacy(key=secrets.token_bytes(32), messages="none")
     rejudged = []
     for r in records:
-        r = {**r, "verdicts": _judge(judge_model, privacy, r) if r["error"] is None else {}}
+        if r["error"] is None:
+            # The size and truncation under the current caps, which the Judges now apply.
+            r = {**r, **_evidence_size(r["evidence"]), "verdicts": _judge(judge_model, privacy, r)}
+        else:
+            r = {**r, "verdicts": {}}
         rejudged.append(r)
         print(f"[{r['index']:02d}.{r['run']}] {r['intent'] or r['error']}", file=sys.stderr)
     metadata = {
