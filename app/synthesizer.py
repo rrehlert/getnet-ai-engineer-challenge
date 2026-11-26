@@ -7,6 +7,7 @@ empty reply gives `answer` "", and the node joins the Step answers instead.
 """
 
 import logging
+import re
 
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import SystemMessage
@@ -69,6 +70,37 @@ def part_answer(result: StepResult) -> str:
     return result["answer"].strip() or "(no answer)"
 
 
+# A cheap signal, not a judge: numbers (amounts, dates, codes, signal bars, 2.4 GHz) and
+# known Terminal/decline hints, each with its words in the reply languages.
+NUMBER = re.compile(r"\d+(?:[.,/:]\d+)*")
+HINTS = {
+    "offline": ("offline",),
+    "weak": ("weak", "fraco", "débil", "debil"),
+    "GHz": ("ghz",),
+    "another card": ("another card", "outro cartão", "outro cartao", "otra tarjeta"),
+    "Pix": ("pix",),
+}
+
+
+def _number_keys(text: str) -> dict[str, str]:
+    """Each number by its digits only (so 2.4 = 2,4 and R$ 1.817,26 = 1,817.26), first spelling kept."""
+    keys: dict[str, str] = {}
+    for match in NUMBER.finditer(text):
+        keys.setdefault(re.sub(r"\D", "", match.group()), match.group())
+    return keys
+
+
+def dropped_facts(support_answer: str, reply: str) -> list[str]:
+    """The numbers and known hints in a Support answer that the reply leaves out:
+    numbers first, in order of appearance, then hints."""
+    in_reply = _number_keys(reply)
+    numbers = [n for key, n in _number_keys(support_answer).items() if key not in in_reply]
+    support, said = support_answer.lower(), reply.lower()
+    hints = [name for name, words in HINTS.items()
+             if any(w in support for w in words) and not any(w in said for w in words)]
+    return numbers + hints
+
+
 def make_synthesizer(model: BaseChatModel) -> Node:
     def synthesize(state: GraphState) -> dict:
         update = {"answer": "", "steps": [SYNTHESIZER_NODE], "tokens": 0}
@@ -78,6 +110,22 @@ def make_synthesizer(model: BaseChatModel) -> Node:
             log.warning("Synthesizer model call failed: %r", exc)
             return update
         usage = getattr(reply, "usage_metadata", None) or {}
-        return {**update, "answer": reply.text.strip(), "tokens": usage.get("total_tokens", 0)}
+        update = {**update, "answer": reply.text.strip(), "tokens": usage.get("total_tokens", 0)}
+        if update["answer"]:
+            update["synth_dropped_facts"] = count_dropped_facts(state, update["answer"])
+        return update
 
     return synthesize
+
+
+def count_dropped_facts(state: GraphState, reply: str) -> int:
+    """How many facts of the (not escalated) Customer Support Steps the reply leaves out; a
+    warning with the count only (the facts are account data). No retry: only a signal."""
+    count = sum(
+        len(dropped_facts(r["answer"], reply))
+        for _, r in ordered_results(state)
+        if r["agent"] == "support" and not r["escalation_reason"]
+    )
+    if count:
+        log.warning("Synthesizer dropped %d Customer Support fact(s)", count)
+    return count
