@@ -132,7 +132,7 @@ def test_dataset_has_two_dependent_scenarios_needing_support_then_knowledge():
 def test_dataset_has_mixed_questions_with_two_or_more_intents():
     mixed = [s for s in load_scenarios() if s.intents_needed and s.message not in DEPENDENT_MESSAGES]
 
-    assert 3 <= len(mixed) <= 4
+    assert 3 <= len(mixed) <= 5  # 4 parallel + the action + product one (ticket 11)
     assert all(len(set(s.intents_needed)) >= 2 for s in mixed)
 
 
@@ -283,3 +283,39 @@ def test_plan_ok_only_for_labelled_scenarios_when_agents_equal_intents_needed():
     assert check_reply({"intent": "support", "plan": plan("knowledge", "support")}, MIXED).plan_ok is True
     assert check_reply({"intent": "support", "plan": plan("support", "knowledge", "human")}, MIXED).plan_ok is False
     assert check_reply({"intent": "support", "plan": plan("support")}, SINGLE).plan_ok is None
+
+
+# Plan shape (ticket 11): labelled Mixed scenarios say whether their Steps run in parallel or dependent.
+
+
+def test_every_labelled_mixed_scenario_has_a_plan_type_and_the_dependent_ones_are_the_two_dependent():
+    mixed = [s for s in load_scenarios() if s.intents_needed]
+
+    assert all(s.plan_type in ("parallel", "dependent") for s in mixed)
+    assert {s.message for s in mixed if s.plan_type == "dependent"} == DEPENDENT_MESSAGES
+
+
+def test_dataset_has_an_action_plus_product_scenario_planned_as_support_and_knowledge():
+    # Live (orchestration ticket 07): 1/5 runs planned this as `unsupported` and refused in Portuguese.
+    [s] = [s for s in load_scenarios() if "chargeback for me" in s.message]
+
+    assert s.intents_needed == ["support", "knowledge"] and s.plan_type == "parallel"
+
+
+def test_plan_type_is_none_when_not_labelled():
+    raw = {"message": "m", "user_id": "u", "intent": "support"}
+
+    assert parse_scenario(raw, "s").plan_type is None
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        {"message": "m", "user_id": "u", "intent": "support", "intents_needed": ["support", "knowledge"],
+         "plan_type": "serial"},
+        {"message": "m", "user_id": "u", "intent": "support", "plan_type": "parallel"},  # not a Mixed scenario
+    ],
+)
+def test_invalid_plan_type_is_rejected(raw):
+    with pytest.raises(DatasetError, match="plan_type"):
+        parse_scenario(raw, "s")

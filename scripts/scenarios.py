@@ -31,6 +31,7 @@ class Scenario:
     facts: list[Fact] = field(default_factory=list)
     intents_needed: list[str] = field(default_factory=list)  # Mixed question: ≥2 Intents
     agent: str | None = None  # expected `agent` in the reply (e.g. escalator); None: not checked
+    plan_type: str | None = None  # Mixed only: expected Plan shape, `parallel` or `dependent`; None: not checked
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,8 @@ DATASET = Path(__file__).resolve().parent.parent / "evals" / "scenarios.json"
 INTENTS = {"knowledge", "support", "unsupported", "human"}
 # Same values as `app.graph.Agent` (a test keeps them in sync).
 AGENTS = {"router", "knowledge", "support", "escalator"}
+# Labelled shapes of a Mixed scenario's Plan (`plan_type_of` also gives `single`).
+PLAN_SHAPES = {"parallel", "dependent"}
 
 
 class DatasetError(ValueError):
@@ -132,8 +135,13 @@ def parse_scenario(raw: dict, where: str) -> Scenario:
     agent = raw.get("agent")
     if agent is not None and agent not in AGENTS:
         raise DatasetError(f"{where}: agent must be one of {sorted(AGENTS)}, got {agent!r}")
+    plan_type = raw.get("plan_type")
+    if plan_type is not None and (plan_type not in PLAN_SHAPES or not needed):
+        raise DatasetError(f"{where}: plan_type must be one of {sorted(PLAN_SHAPES)}, on a scenario with intents_needed")
     facts = [_fact(f, where) for f in raw.get("facts", [])]
-    return Scenario(message, user_id, intent, facts=facts, intents_needed=list(needed), agent=agent)
+    return Scenario(
+        message, user_id, intent, facts=facts, intents_needed=list(needed), agent=agent, plan_type=plan_type
+    )
 
 
 def load_scenarios(path: Path = DATASET) -> list[Scenario]:
