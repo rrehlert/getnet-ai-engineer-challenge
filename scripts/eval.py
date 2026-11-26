@@ -1,11 +1,12 @@
 """In-process eval runner: every scenario of `evals/scenarios.json`, `EVAL_RUNS` times each.
 
-Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only]
+Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
 with Evidence, measures retrieval recall@4 on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
 `--retrieval-only` measures just recall@4 against the Corpus index (no LLM key needed).
+`--rejudge` re-scores a results file's stored replies with the current Judges (no graph).
 """
 
 import argparse
@@ -53,7 +54,9 @@ NOT_JUSTIFIED = "not justified"
 # A run record (JSON-ready dict): scenario (id), index, run, message, expected_intent,
 # intents_needed (dataset label), intent, agent, answer, plan (Steps), plan_type (single|parallel|dependent,
 # None for a failed run), replanned, routing_ok, facts_ok, missing_facts, plan_ok (None: not labelled),
-# verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed).
+# verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed);
+# the Judges' inputs for `--rejudge`: user_id, sources, evidence [{tool, content}] (uncapped), handoff,
+# today (ISO date the graph used), evidence_chars (before the Judge cap), evidence_truncated.
 Record = dict
 
 
@@ -431,17 +434,23 @@ def run_eval(
             record = _run_once(graph, judge_model, privacy, i, run, scenario, today)
             records.append(record)
             print(f"[{i:02d}.{run}] {record['intent'] or record['error']}", file=sys.stderr)
+    metadata = {
+        **_run_metadata(now),
+        "reply_model": reply_model,
+        "judge_model": judge_model_name,
+        "judge_prompt_sha256": judge_prompt_sha256(),
+        "eval_runs": runs,
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+        **({"retrieval_sha256": _sha256(retrieval_set)} if index is not None else {}),
+    }
+    return _write_results(_results(metadata, records, retrieval), out_dir, now)
+
+
+def _results(metadata: dict, records: list[Record], retrieval: dict | None) -> dict:
+    """A results file: metadata, aggregates, token totals, recall@4 (if measured) and the run records."""
     aggregates = aggregate(records)
     results = {
-        "metadata": {
-            **_run_metadata(now),
-            "reply_model": reply_model,
-            "judge_model": judge_model_name,
-            "judge_prompt_sha256": judge_prompt_sha256(),
-            "eval_runs": runs,
-            "dataset_sha256": hashlib.sha256(raw).hexdigest(),
-            **({"retrieval_sha256": _sha256(retrieval_set)} if index is not None else {}),
-        },
+        "metadata": metadata,
         **aggregates,
         "tokens": {
             "total": aggregates["overall"]["tokens"],
@@ -451,7 +460,42 @@ def run_eval(
     if retrieval is not None:
         results["retrieval"] = retrieval
     results["runs"] = records
-    return _write_results(results, out_dir, now)
+    return results
+
+
+def rejudge(
+    results_path: Path,
+    *,
+    judge_model: Any,
+    judge_model_name: str,
+    out_dir: Path = RESULTS_DIR,
+    now: datetime | None = None,
+) -> Path:
+    """Re-score the stored replies of a results file with the current Judges; no graph, no reply calls.
+
+    Each answered record is judged again on its stored inputs (Message, Intent, reply, Sources,
+    Evidence, Merchant, Handoff Brief, Plan); failed runs stay unjudged. Aggregates are recomputed and
+    a new results file is written, its metadata marked `rejudged_from` with the current Judge prompt hash.
+    """
+    now = now or datetime.now(UTC)
+    source = json.loads(Path(results_path).read_text(encoding="utf-8"))
+    records = source.get("runs", [])
+    if any(r["error"] is None and "evidence" not in r for r in records):
+        raise ValueError(f"{results_path}: records lack the stored Evidence (a run from before re-judging)")
+    privacy = LogPrivacy(key=secrets.token_bytes(32), messages="none")
+    rejudged = []
+    for r in records:
+        r = {**r, "verdicts": _judge(judge_model, privacy, r) if r["error"] is None else {}}
+        rejudged.append(r)
+        print(f"[{r['index']:02d}.{r['run']}] {r['intent'] or r['error']}", file=sys.stderr)
+    metadata = {
+        **source.get("metadata", {}),
+        **_run_metadata(now),
+        "judge_model": judge_model_name,
+        "judge_prompt_sha256": judge_prompt_sha256(),
+        "rejudged_from": str(results_path),
+    }
+    return _write_results(_results(metadata, rejudged, source.get("retrieval")), out_dir, now)
 
 
 def run_retrieval(
@@ -737,9 +781,28 @@ def main(argv: list[str] | None = None) -> int:
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
     modes.add_argument("--retrieval-only", action="store_true", help="only recall@4 on the Corpus index (no LLM key)")
+    parser.add_argument(
+        "--rejudge", type=Path, metavar="RESULTS_FILE",
+        help="re-score the stored replies of a results file with the current Judges on JUDGE_MODEL (no graph)",
+    )
     args = parser.parse_args(argv)
+    if args.rejudge and args.retrieval_only:
+        parser.error("--rejudge and --retrieval-only are exclusive")
 
     logging.basicConfig(level=logging.WARNING)
+    if args.rejudge:
+        logging.getLogger("app.events").setLevel(logging.ERROR)
+        settings = get_settings()
+        warn_if_judge_not_independent(settings)
+        path = rejudge(
+            args.rejudge,
+            judge_model=make_chat_model(settings, settings.judge_model),
+            judge_model_name=settings.judge_model,
+        )
+        print(report(path, save_baseline=args.save_baseline))
+        print(f"\nresults: {_display(path)}")
+        return 0
+
     index = load_default_index()
     if args.retrieval_only:
         path = run_retrieval(index)
