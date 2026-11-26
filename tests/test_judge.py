@@ -22,6 +22,53 @@ def test_answer_and_coverage_judges_see_today_and_resolve_relative_dates_against
         assert "Relative dates (today, yesterday) are resolved against Today." in system
 
 
+def test_answer_judge_rates_only_what_the_reply_says_omissions_go_to_coverage():
+    system, _ = build("answer", intent="knowledge")
+
+    assert "Rate only correctness and grounding of what the reply says." in system
+    assert "do not lower the score for omissions" in system
+
+
+def test_support_rubric_requires_amounts_in_reais_only_for_money_questions():
+    system, _ = build("answer", intent="support")
+
+    assert "only when the Message asks about money (sales, deposits, fees, receivables)" in system
+    assert "Otherwise the amounts rule does not apply." in system
+
+
+def test_knowledge_rubric_accepts_grounded_web_answers_to_general_questions():
+    system, _ = build("answer", intent="knowledge", message="Vai chover em São Paulo hoje?")
+
+    assert "general questions (weather, exchange rates)" in system
+    assert "grounded in the web_search Evidence" in system
+    assert "not being about Getnet is not a fault" in system
+
+
+def test_knowledge_rubric_names_picking_one_value_from_conflicting_evidence_as_a_fault():
+    system, _ = build("answer", intent="knowledge")
+
+    assert "Evidence sources conflict" in system
+    assert "picks one value without saying so" in system
+
+
+def test_escalation_rubric_checks_the_language_of_the_message_as_written():
+    message = "I want to talk to a person"
+    system, human = build("answer", intent="human", message=message, answer="I'm transferring you to an agent.",
+                          handoff={"summary": "Merchant asked for a person"})
+
+    assert "the language the Message is written in" in system
+    assert f"Message: {message}" in human and "I'm transferring you to an agent." in human
+
+
+def test_judge_prompt_hash_covers_the_date_rule(monkeypatch):
+    import app.judge as judge_module
+
+    before = judge_module.judge_prompt_sha256()
+    monkeypatch.setattr(judge_module, "DATE_RULE", "\nA different date rule.")
+
+    assert judge_module.judge_prompt_sha256() != before
+
+
 def answer_and_coverage_inputs(model):
     """The human inputs the `answer` and `coverage` Judges were given (route, answer, coverage order)."""
     _route, answer, cov = model.seen

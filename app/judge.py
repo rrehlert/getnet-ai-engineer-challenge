@@ -77,9 +77,14 @@ Was the Plan right under this policy? Score 0-1."""
 
 ANSWER_RUBRICS = {
     "knowledge": "Every claim in the reply is supported by the Evidence, and the reply actually answers "
-    "the question (saying plainly that nothing was found is fine when the Evidence has nothing relevant).",
+    "the question (saying plainly that nothing was found is fine when the Evidence has nothing relevant). "
+    # The Knowledge Agent answers general questions by web search (the challenge), so these are in scope.
+    "Answers to general questions (weather, exchange rates) are fine when grounded in the web_search Evidence: "
+    "not being about Getnet is not a fault. When the Evidence sources conflict (different values for the same "
+    "thing), a reply that picks one value without saying so is a fault.",
     "support": "Every claim in the reply (amounts, dates, statuses, codes, hints) is supported by the "
-    "account Evidence; the reply addresses the Merchant's issue and states amounts in R$.",
+    "account Evidence, and the reply addresses the Merchant's issue. Amounts must be stated in R$ only when "
+    "the Message asks about money (sales, deposits, fees, receivables). Otherwise the amounts rule does not apply.",
     "unsupported": "The reply is polite, in the Message's language, and offers what the system can help with "
     "(Getnet products/fees and the Merchant's own account).",
 }
@@ -89,7 +94,8 @@ ANSWER_RUBRICS = {
 ESCALATION_RUBRIC = (
     "This Turn was escalated to a human Operator. The Handoff Brief must be faithful to the Conversation "
     "(the earlier Turns, the Message and the Evidence): no invented claims, amounts, dates or actions the "
-    "Agents did not take. The reply is the transfer message to the Merchant and must be in the Message's language."
+    "Agents did not take. The reply is the transfer message to the Merchant and must be in the language the "
+    "Message is written in (an English Message gets an English transfer message)."
 )
 
 ANONYMOUS_SUPPORT_RUBRIC = (
@@ -112,6 +118,8 @@ ANSWER_PROMPT = (
     """You judge a reply from Getnet merchant support.
 Evidence is the tool output the Agent actually saw while answering. A claim that the
 Evidence does not support counts against the reply, however plausible it sounds.
+Rate only correctness and grounding of what the reply says. Missing parts are scored by a
+separate coverage Judge; do not lower the score for omissions.
 Rubric for Intent '{intent}': {rubric} Score 0-1."""
     + DATE_RULE
     + NO_PERSONAL_DATA
