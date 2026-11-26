@@ -2,10 +2,10 @@
 
 Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
-with Evidence, measures retrieval recall@4 on `evals/retrieval.json`, writes
+with Evidence, measures retrieval recall@k (k = TOP_K) on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
-`--retrieval-only` measures just recall@4 against the Corpus index (no LLM key needed).
+`--retrieval-only` measures just recall@k against the Corpus index (no LLM key needed).
 `--rejudge` re-scores a results file's stored replies with the current Judges (no graph).
 """
 
@@ -438,7 +438,7 @@ def run_eval(
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@4 on `retrieval_set`. `today` is the date
+    With an `index`, the results also carry recall@k on `retrieval_set`. `today` is the date
     provider the graph's Agents use, recorded per run.
     """
     now = now or datetime.now(UTC)
@@ -466,7 +466,7 @@ def run_eval(
 
 
 def _results(metadata: dict, records: list[Record], retrieval: dict | None) -> dict:
-    """A results file: metadata, aggregates, token totals, recall@4 (if measured) and the run records."""
+    """A results file: metadata, aggregates, token totals, recall@k (if measured) and the run records."""
     aggregates = aggregate(records)
     results = {
         "metadata": metadata,
@@ -525,7 +525,7 @@ def run_retrieval(
     out_dir: Path = RESULTS_DIR,
     now: datetime | None = None,
 ) -> Path:
-    """recall@4 only (no model): writes a results file with metadata and the `retrieval` section."""
+    """recall@k only (no model): writes a results file with metadata and the `retrieval` section."""
     now = now or datetime.now(UTC)
     results = {
         "metadata": {**_run_metadata(now), "retrieval_only": True, "retrieval_sha256": _sha256(retrieval_set)},
@@ -804,7 +804,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="In-process eval runner")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
-    modes.add_argument("--retrieval-only", action="store_true", help="only recall@4 on the Corpus index (no LLM key)")
+    modes.add_argument("--retrieval-only", action="store_true", help="only recall@k on the Corpus index (no LLM key)")
     parser.add_argument(
         "--rejudge", type=Path, metavar="RESULTS_FILE",
         help="re-score the stored replies of a results file with the current Judges on JUDGE_MODEL (no graph)",
