@@ -37,6 +37,7 @@ def record(
     plan_type="single",
     plan_ok=None,
     latency_ms=5,
+    expected_plan_type=None,
 ):
     """A run record as the runner writes it; `coverage` is (intents_needed, fully_answered)."""
     verdicts = {judge_type: {"score": score, "reason": "r"} for judge_type, score in (scores or {}).items()}
@@ -64,6 +65,7 @@ def record(
         "error": error,
         "plan_type": None if error else plan_type,
         "plan_ok": plan_ok,
+        "expected_plan_type": expected_plan_type,
         "replanned": False,
     }
 
@@ -233,7 +235,7 @@ def dataset(tmp_path):
                 "scenarios": [
                     {"message": "What is Get Smart?", "user_id": "cliente1988", "intent": "knowledge", "facts": [["touchscreen"]]},
                     {"message": "Caixa 1 offline, how to set Wi-Fi?", "user_id": "cliente2024", "intent": "support",
-                     "intents_needed": ["support", "knowledge"]},
+                     "intents_needed": ["support", "knowledge"], "plan_type": "dependent"},
                 ]
             }
         )
@@ -624,6 +626,8 @@ def test_runner_records_plan_plan_type_and_replanned(tmp_path):
     assert single["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "", "depends_on": []}]
     assert single["plan_type"] == "single" and single["replanned"] is False
     assert single["plan_ok"] is None
+    assert mixed["expected_plan_type"] == "dependent" and single["expected_plan_type"] is None
+    assert results["plan_accuracy"]["typed_correct"] == 1
 
 
 def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
@@ -656,11 +660,42 @@ def test_plan_accuracy_overall_and_per_labelled_scenario():
 
     accuracy = aggregate(records)["plan_accuracy"]
 
-    assert accuracy["scenarios"] == {
-        "14": {"runs": 2, "correct": 1, "rate": 0.5},
-        "15": {"runs": 2, "correct": 1, "rate": 0.5},
+    assert {sid: (s["runs"], s["correct"], s["rate"]) for sid, s in accuracy["scenarios"].items()} == {
+        "14": (2, 1, 0.5),
+        "15": (2, 1, 0.5),
     }
     assert (accuracy["runs"], accuracy["correct"], accuracy["rate"]) == (4, 2, 0.5)
+
+
+def test_plan_accuracy_with_plan_type_needs_the_agent_set_and_the_labelled_shape():
+    def run(plan_ok, plan_type, expected):
+        return record("14", "support", intents_needed=NEEDED, plan_ok=plan_ok, plan_type=plan_type,
+                      expected_plan_type=expected)
+
+    records = [
+        run(True, "parallel", "parallel"),  # right set, right shape
+        run(True, "dependent", "parallel"),  # right set, serial for nothing: wrong with type
+        run(False, "parallel", "parallel"),  # wrong set: wrong both ways
+        record("23", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent",
+               expected_plan_type="dependent"),
+        record("15", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent"),  # unlabelled shape
+    ]
+
+    accuracy = aggregate(records)["plan_accuracy"]
+
+    assert (accuracy["correct"], accuracy["rate"]) == (4, 0.8)  # sets only, as before
+    assert (accuracy["typed_correct"], accuracy["typed_rate"]) == (3, 0.6)  # sets + plan type
+    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["typed_correct"] == 1
+    assert accuracy["scenarios"]["15"]["typed_correct"] == 1  # no label: the set alone decides
+
+
+def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_sets_only():
+    old = record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent")
+    del old["expected_plan_type"]
+
+    accuracy = aggregate([old])["plan_accuracy"]
+
+    assert accuracy["typed_correct"] == accuracy["correct"] == 1
 
 
 def test_breakdown_by_plan_type():
@@ -748,15 +783,18 @@ def test_single_step_facts_compare_only_scenarios_on_both_sides():
 def test_summary_shows_plan_accuracy_and_plan_types():
     results = results_of([
         record("01", tokens=10, latency_ms=100, facts_ok=True),
-        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900),
-        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100),
+        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900,
+               expected_plan_type="parallel"),
+        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100,
+               expected_plan_type="parallel"),
     ])
     results["per_scenario"]["14"]["message"] = "Caixa 1 is offline: how do I set up Wi-Fi on that model?"
 
     summary = format_summary(results)
 
-    assert "plan accuracy 1/2 = 50%" in summary
-    assert "14 1/2 = 50%" in summary and "Caixa 1 is offline" in summary
+    assert "plan accuracy 1/2 = 50%" in summary  # sets only: the old number
+    assert "with plan type 0/2 = 0%" in summary
+    assert "14 1/2 = 50%  with type 0/2 = 0%" in summary and "Caixa 1 is offline" in summary
     [dependent] = [line for line in summary.splitlines() if line.startswith("dependent")]
     assert "runs   2" in dependent and "tokens 100" in dependent
     assert "p50 900ms" in dependent and "p90 1100ms" in dependent

@@ -255,3 +255,44 @@ def test_router_prompt_plans_a_support_step_first_when_a_how_to_refers_to_the_me
 
     assert "that model" in prompt and "Caixa 1" in prompt
     assert "even when" in prompt
+
+
+def test_router_prompt_makes_a_step_dependent_only_when_the_knowledge_answer_changes_with_supports_findings():
+    # Ticket 11: the rule above overshot; [14] and [15] got serial Plans for two independent asks.
+    from app.router import system_prompt
+
+    prompt = system_prompt("cliente1988")
+
+    assert "changes with" in prompt
+    assert "two independent" in prompt.lower()
+
+
+@pytest.mark.parametrize(
+    "message, shape",
+    [
+        ("Why is my Caixa 1 terminal offline, and how do I set up Wi-Fi on a Getnet card machine step by step?",
+         "parallel"),
+        ("Caixa 1 is offline: how do I set up Wi-Fi on that model?", "dependent"),
+        ("When will I get the money from yesterday's credit sales, and how does receivables advance work to get it "
+         "sooner?", "parallel"),
+        ("Why was my last sale declined and how do I fix it?", "dependent"),
+    ],
+)
+def test_router_prompt_has_parallel_vs_dependent_examples(message, shape):
+    from app.router import system_prompt
+
+    prompt = system_prompt("cliente1988")
+
+    [line] = [line for line in prompt.splitlines() if message[:40] in line]
+    assert f"-> {shape}" in line
+
+
+def test_router_prompt_sends_an_action_request_to_support_not_unsupported():
+    # Live (orchestration ticket 07): "dispute this chargeback for me, and how does Pix work?" got
+    # an `unsupported` Plan 1/5 runs, dropping the Pix part.
+    from app.router import system_prompt
+
+    prompt = system_prompt("cliente1988")
+
+    assert "dispute this chargeback for me" in prompt
+    assert "action" in prompt and "refused entirely" in prompt

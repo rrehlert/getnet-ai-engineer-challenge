@@ -29,6 +29,11 @@ Rules:
   battery, codes, hints). Shorten wording, never drop facts. Put the Merchant-specific
   diagnosis before the general procedure, and adapt the procedure to it
   (e.g. "your machine only supports 2.4 GHz").
+- If an answer gives values that differ (e.g. two exchange rates), keep them all with their sources
+  and say they differ; don't pick one.
+- Add no procedure steps or menu paths: keep each menu path as the part that gave it.
+- If an answer says what something needs instead of a yes or no, don't turn it into a yes or no.
+  If an answer says a comparison is missing one side, say so too; don't rank the two.
 - If one or more parts couldn't be found or answered, say so once, in one plain statement
   naming those parts, instead of one "not found" per part.
 - A part marked "handed over to a person" is not unanswered: don't say you couldn't find or

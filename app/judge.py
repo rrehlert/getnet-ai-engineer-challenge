@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Sequence
+from datetime import date
 
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, Field, model_validator
@@ -76,9 +77,14 @@ Was the Plan right under this policy? Score 0-1."""
 
 ANSWER_RUBRICS = {
     "knowledge": "Every claim in the reply is supported by the Evidence, and the reply actually answers "
-    "the question (saying plainly that nothing was found is fine when the Evidence has nothing relevant).",
+    "the question (saying plainly that nothing was found is fine when the Evidence has nothing relevant). "
+    # The Knowledge Agent answers general questions by web search (the challenge), so these are in scope.
+    "Answers to general questions (weather, exchange rates) are fine when grounded in the web_search Evidence: "
+    "not being about Getnet is not a fault. When the Evidence sources conflict (different values for the same "
+    "thing), a reply that picks one value without saying so is a fault.",
     "support": "Every claim in the reply (amounts, dates, statuses, codes, hints) is supported by the "
-    "account Evidence; the reply addresses the Merchant's issue and states amounts in R$.",
+    "account Evidence, and the reply addresses the Merchant's issue. Amounts must be stated in R$ only when "
+    "the Message asks about money (sales, deposits, fees, receivables). Otherwise the amounts rule does not apply.",
     "unsupported": "The reply is polite, in the Message's language, and offers what the system can help with "
     "(Getnet products/fees and the Merchant's own account).",
 }
@@ -88,7 +94,8 @@ ANSWER_RUBRICS = {
 ESCALATION_RUBRIC = (
     "This Turn was escalated to a human Operator. The Handoff Brief must be faithful to the Conversation "
     "(the earlier Turns, the Message and the Evidence): no invented claims, amounts, dates or actions the "
-    "Agents did not take. The reply is the transfer message to the Merchant and must be in the Message's language."
+    "Agents did not take. The reply is the transfer message to the Merchant and must be in the language the "
+    "Message is written in (an English Message gets an English transfer message)."
 )
 
 ANONYMOUS_SUPPORT_RUBRIC = (
@@ -104,10 +111,19 @@ ANONYMOUS_COVERAGE_RULE = (
     "for a `support` or `human` part, asking them to log in fully answers it."
 )
 
-ANSWER_PROMPT = """You judge a reply from Getnet merchant support.
+# Today is in the Judge input: without it the Judge fails correct "yesterday" dates as invented.
+DATE_RULE = "\nRelative dates (today, yesterday) are resolved against Today."
+
+ANSWER_PROMPT = (
+    """You judge a reply from Getnet merchant support.
 Evidence is the tool output the Agent actually saw while answering. A claim that the
 Evidence does not support counts against the reply, however plausible it sounds.
-Rubric for Intent '{intent}': {rubric} Score 0-1.""" + NO_PERSONAL_DATA
+Rate only correctness and grounding of what the reply says. Missing parts are scored by a
+separate coverage Judge; do not lower the score for omissions.
+Rubric for Intent '{intent}': {rubric} Score 0-1."""
+    + DATE_RULE
+    + NO_PERSONAL_DATA
+)
 
 
 COVERAGE_PROMPT = (
@@ -123,6 +139,7 @@ Merchant's own account AND about Getnet products in general needs both `support`
 `knowledge`. `unsupported` only on its own, for a Message the system must refuse entirely.
 Then say whether the reply answers every part, and what is missing. Score 0-1: 1 when fully
 answered, lower the more of the Message is left unanswered."""
+    + DATE_RULE
     + NO_PERSONAL_DATA
 )
 
@@ -152,6 +169,12 @@ def format_plan(plan: Sequence[dict] | None, intent: Intent) -> str:
     return "\n".join(json.dumps(step, ensure_ascii=False) for step in steps)
 
 
+def format_today(today: date | None) -> str:
+    """The date the reply was given for, with its weekday (None: the current date)."""
+    today = today or date.today()
+    return f"Today: {today.isoformat()} ({today.strftime('%A')})"
+
+
 def _route_input(
     message: str, intent: Intent, user_id: str | None = "", plan: Sequence[dict] | None = None, **_
 ) -> list[tuple[str, str]]:
@@ -174,6 +197,7 @@ def _answer_input(
     user_id: str | None = "",
     handoff: dict | None = None,
     history: Sequence[dict] = (),
+    today: date | None = None,
     **_,
 ) -> list[tuple[str, str]]:
     if handoff is not None:
@@ -183,7 +207,7 @@ def _answer_input(
     else:
         rubric = ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
     human = (
-        f"Message: {message}\nIntent: {intent}\nReply: {answer}\n"
+        f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\nReply: {answer}\n"
         f"Sources: {json.dumps(sources, ensure_ascii=False)}\n"
         f"Evidence: {format_evidence(evidence)}"
     )
@@ -196,10 +220,12 @@ def _answer_input(
     return [("system", ANSWER_PROMPT.format(intent=intent, rubric=rubric)), ("human", human)]
 
 
-def _coverage_input(message: str, intent: Intent, answer: str, user_id: str | None = "", **_) -> list[tuple[str, str]]:
+def _coverage_input(
+    message: str, intent: Intent, answer: str, user_id: str | None = "", today: date | None = None, **_
+) -> list[tuple[str, str]]:
     system = COVERAGE_PROMPT + (ANONYMOUS_COVERAGE_RULE if user_id is None else "")
     merchant = ANONYMOUS_MERCHANT if user_id is None else user_id
-    human = f"Merchant: {merchant}\nMessage: {message}\nIntent chosen: {intent}\nReply: {answer}"
+    human = f"{format_today(today)}\nMerchant: {merchant}\nMessage: {message}\nIntent chosen: {intent}\nReply: {answer}"
     return [("system", system), ("human", human)]
 
 
@@ -215,6 +241,7 @@ def judge_prompt_sha256() -> str:
         "anonymous_merchant": ANONYMOUS_MERCHANT,
         "anonymous_coverage_rule": ANONYMOUS_COVERAGE_RULE,
         "coverage": COVERAGE_PROMPT,
+        "date_rule": DATE_RULE,
         "evidence_cap": EVIDENCE_CAP,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
@@ -242,13 +269,15 @@ def run_judges(
     handoff: dict | None = None,
     history: Sequence[dict] = (),
     plan: Sequence[dict] | None = None,
+    today: date | None = None,
 ) -> dict[str, Verdict]:
     """Run every Judge Type, log one line each, and return the verdicts by Judge Type.
 
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
     of an escalated Turn: the `answer` Judge then uses the escalation rubric and checks the
     brief against `history` (the earlier Turns). `plan` is the Router's Plan (Steps), scored
-    by the `route` Judge; None means one Step of `intent`. None of these is logged.
+    by the `route` Judge; None means one Step of `intent`. `today` is the date the reply was given
+    for (relative dates in it are resolved against it; None: the current date). None of these is logged.
 
     A Judge that fails is logged as an error and left out of the result.
     """
@@ -267,6 +296,7 @@ def run_judges(
                     handoff=handoff,
                     history=history,
                     plan=plan,
+                    today=today,
                 )
             )
             if not isinstance(verdict, schema):

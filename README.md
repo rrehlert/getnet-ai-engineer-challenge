@@ -237,8 +237,8 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
 - **Orchestration** ([ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)). A LangGraph `StateGraph` (`app/graph.py`); the Router Agent owns the workflow. `build_graph(...)` takes each agent and model node as a plain callable, so tests inject fakes.
   - **One-Step Plan** (most Messages): conditional edges on the Step's Intent, the same path and cost as before Plans; no Synthesizer, no Critic.
   - **Executor** (graph code, not a model): sends the ready Steps with LangGraph `Send`, in parallel, and joins their results. A Step with `depends_on` runs after its dependency, and gets that Step's answer (text only, never Evidence) as findings.
-  - **Dependent Step:** only Customer Support → Knowledge ("why was my sale declined and how do I fix it?", "Caixa 1 is offline: how do I set up Wi-Fi on that model?"). The dependent Knowledge Step has **only `search_corpus`** (an allowlist, no `web_search`, fails closed), so account data never leaves the system; its first model call is forced to search the Corpus.
-  - **Synthesizer** (`app/synthesizer.py`): one model call merges the Step answers into one reply in the Message's language. Its prompt keeps every concrete Customer Support fact (amounts, dates, statuses, signal, battery, codes, hints) and puts the Merchant-specific diagnosis before the general procedure. A cheap code check counts the Support numbers and known hints ("offline", "GHz", "another card", …) missing from the reply: a warning and `synth_dropped_facts` on the request line, no retry. If a Step escalated, the prompt shows it as handed over (not unanswered), and the Escalator runs next; its Handoff Brief covers every Step.
+  - **Dependent Step:** only Customer Support → Knowledge ("why was my sale declined and how do I fix it?", "Caixa 1 is offline: how do I set up Wi-Fi on that model?"). The dependent Knowledge Step has **only `search_corpus`** (an allowlist, no `web_search`, fails closed), so account data never leaves the system; its first model call is forced to search the Corpus. The Router prompt plans a dependent Step only when the Knowledge answer changes with what Support finds (the fix depends on the decline reason; Wi-Fi steps depend on the model); two independent asks ("why is Caixa 1 offline" + Wi-Fi setup in general) run in parallel. Few-shot pairs in the prompt contrast the two. An action request on the Merchant's own account ("dispute this chargeback for me") is a Support Step (Support escalates), never `unsupported`, which is only for a Message refused entirely.
+  - **Synthesizer** (`app/synthesizer.py`): one model call merges the Step answers into one reply in the Message's language. Its prompt keeps every concrete Customer Support fact (amounts, dates, statuses, signal, battery, codes, hints) and puts the Merchant-specific diagnosis before the general procedure. It also keeps differing values with their sources, adds no steps or menu paths, and doesn't turn a hedged answer or a one-sided comparison into a yes/no or a ranking. A cheap code check counts the Support numbers and known hints ("offline", "GHz", "another card", …) missing from the reply: a warning and `synth_dropped_facts` on the request line, no retry. If a Step escalated, the prompt shows it as handed over (not unanswered), and the Escalator runs next; its Handoff Brief covers every Step.
   - **Critic** (`app/critic.py`): one model call checks each sub-question against the reply and returns the uncovered ones (login Steps excluded). Nothing uncovered → END.
   - **Replan:** the Router Agent plans once more, for the gaps only (at most 3 Steps in total). After it the Synthesizer runs again and says plainly what is still missing; no second Critic. Worst case per Message: Router, Steps, Synthesizer, Critic, Router, Steps, Synthesizer.
   - The Synthesizer and Critic are model nodes, not Agents: they choose no actions. On a model error they fall back (joined answers / covered) instead of failing the request.
@@ -250,7 +250,7 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
   - `unsupported`: off-topic, another Merchant's data, prompt injection, harmful. `unsupported` and `human` are always a Plan's only Step.
   - A Mixed question gets one Step per specialist part, each with a self-contained `sub_question`. The Plan is repaired, never rejected: more than 3 Steps → the first 3, an invalid `depends_on` → dropped (runs in parallel), output that can't be parsed or an empty Plan → one `knowledge` Step with the whole Message.
   - `/chat` returns `intent` (the first Step's, as before), `intents` (every Step's), `plan` (the Steps) and `replanned`. `agent` is `router` for a synthesized multi-step reply.
-- **Knowledge Agent** (`app/knowledge.py`). A LangChain `create_agent` with `search_corpus` and `web_search` (Tavily, with DuckDuckGo as fallback), a tool-call limit of 4, and a dynamic prompt that includes today's date. It queries the Corpus in Portuguese and grounds every claim. **Sources come only from tool artifacts**, never from text the model writes.
+- **Knowledge Agent** (`app/knowledge.py`). A LangChain `create_agent` with `search_corpus` and `web_search` (Tavily, with DuckDuckGo as fallback), a tool-call limit of 4, and a dynamic prompt that includes today's date. It queries the Corpus in Portuguese and grounds every claim. Grounding rules in its prompt: when search results disagree on a figure, give each value with its source (or the range) and say they differ; give only steps and menu paths from the tool results, and with no procedure found say so and point to the page; answer yes/no only when the results state it, and a comparison needs results for both sides. **Sources come only from tool artifacts**, never from text the model writes.
 - **Customer Support Agent** (`app/support.py`). A `create_agent` over `data/merchants.json` (mock merchants: see [Demo client](#demo-client)). Dates in the data are relative to today, so "yesterday" always has data.
   - `user_id` reaches the tools through `ToolRuntime` context and is never a tool argument.
   - Unknown users get an agent with no account tools; `escalate_to_human` is its only tool.
@@ -260,10 +260,10 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
      - 63 from the Brazilian site [site.getnet.com.br](https://site.getnet.com.br/). This one carries the product detail the example questions need: Terminals, Wi-Fi/connectivity, error codes and declines, Pix, antecipação, crediário/parcelado, Link de Pagamento/WhatsApp, and the `/duvidas/` FAQs.
 
      Pages are fetched with httpx and extracted with trafilatura, plus lxml XPath for the FAQ modals and product cards that trafilatura drops. The output is committed as `corpus/*.md` with `url/lang/title` front matter ([ADR 0002](docs/adr/0002-corpus-committed-as-markdown.md)).
-  2. **Chunking:** ~300 characters with 50 overlap; each Chunk is prefixed with its page title.
+  2. **Chunking:** ~300 characters with 50 overlap; each Chunk is prefixed with its page title and, when it starts mid-section, the heading above it (so a FAQ answer is embedded with its question).
   3. **Embedding:** fastembed `paraphrase-multilingual-MiniLM-L12-v2`, run locally and baked into the image ([ADR 0003](docs/adr/0003-local-multilingual-embeddings.md)). It is multilingual, so English questions match Portuguese pages.
   4. **Storage:** persistent Chroma, cosine distance. The collection name is a hash of corpus, model and chunking settings, and the index is built at startup.
-  5. **Retrieval:** the `search_corpus` tool, k=4. Only Chunks with similarity ≥ `RELEVANCE_THRESHOLD` (0.5) become Sources. The threshold was tuned on the scenarios: relevant hits score ≥ .58, off-topic ones ≤ .34.
+  5. **Retrieval:** the `search_corpus` tool, k=6 ([tuning](#retrieval-tuning)). Only Chunks with similarity ≥ `RELEVANCE_THRESHOLD` (0.5) become Sources. The threshold was tuned on the scenarios: relevant hits score ≥ .58, off-topic ones ≤ .34.
   6. **Generation:** the Knowledge Agent decides when to call `search_corpus`. It writes the query in Portuguese and retries once with other wording on a miss. If the Corpus has nothing, it falls back to `web_search`. The answer must be grounded in the tool results and written in the Message's language. The `sources` in the response are taken from the tool artifacts, not from the model's text, so the model cannot invent a citation.
 - **LLM** (`app/llm.py`). `init_chat_model(LLM_MODEL)` with `LLM_MODEL="provider:model"`. The default is OpenRouter through the OpenAI-compatible API. Any provider works by changing env vars only ([ADR 0001](docs/adr/0001-provider-agnostic-llm-via-env.md)).
 - **Errors.**
@@ -273,8 +273,10 @@ Every Agent sees the Conversation's last 10 Turns as `history` before the curren
   - Unsupported Messages and unknown users are normal 200 responses.
 - **Observability** (`app/observability.py`, `app/judge.py`, `app/redact.py`). One JSON log line per request: `time, level, event, trace_id, conversation_id, user_ref, message, intent, agent, tools, tokens, latency_ms, outcome, plan, plan_type, replanned, synth_dropped_facts` (`plan_type` is `single`, `parallel` or `dependent`; `synth_dropped_facts` is the Synthesizer's dropped Support facts count, null without a synthesized reply; each Step's `sub_question` follows `LOG_MESSAGES` like the Message) (`message_length` instead of `message` when `LOG_MESSAGES=none`). All log output is redacted (see [Privacy](#privacy)). When `JUDGE_ENABLED`, three background LLM judges each write one `event:"judge"` line with a 0–1 Judge Score, at WARNING level below 0.7:
   - `route`: was the Plan right (right agents, sensible split, a dependency where one is needed)?
-  - `answer`: is every claim in the reply supported by the **Evidence**, and does it answer the Message? Evidence is the tool output the specialist Agent actually saw (`search_corpus`/`web_search` results, including Chunks below the threshold, or the account tool data), capped at 6,000 characters with a truncation marker. It stays in graph state and is not returned by `/chat`.
+  - `answer`: is every claim in the reply supported by the **Evidence**, and does it answer the Message? Evidence is the tool output the specialist Agent actually saw (`search_corpus`/`web_search` results, including Chunks below the threshold, or the account tool data), capped at 6,000 characters with a truncation marker. It stays in graph state and is not returned by `/chat`. It rates only what the reply says (correctness, grounding); omissions are left to `coverage`. Per-Intent rubric rules: `support` replies must state amounts in R$ only when the Message asks about money; `knowledge` replies to general questions (weather, exchange rates) are fine when grounded in the `web_search` Evidence, while silently picking one value from conflicting sources is a fault; an escalated Turn's transfer message must be in the language the Message is written in.
   - `coverage`: which Intents did the Message need (`intents_needed`), and did the reply cover every part (`fully_answered`, `missing`)? It scores 1 when fully answered. A Message that needs more than one Intent is a **Mixed question**.
+
+  The `answer` and `coverage` Judges are given Today with its weekday (live: the app clock; eval and re-judge: the record's `today`) and resolve relative dates (today, yesterday) against it.
 
   A Judge line carries `judge_type, trace_id, intent, judge_score, reason` (and the coverage fields on `coverage` lines) plus the `message` and `answer` it scored (same `LOG_MESSAGES` mode and 500-character cap as the request line), so it can be read on its own. The Judges run on `JUDGE_MODEL`, by default a different model family from `LLM_MODEL`; a warning is logged at startup if they are equal.
 
@@ -354,7 +356,7 @@ Tool outputs (account data) are never logged. The mock fixture itself holds mock
 - One structured JSON log line per request, with a `trace_id` that is also returned to the client.
 - Three online LLM Judges (`route`, `answer`, `coverage`) that score live traffic in the background, on a model from a different family than the reply model. The `answer` Judge rates the reply against the Evidence; `coverage` detects Mixed questions and incomplete replies. A score below 0.7 is logged at WARNING.
 - One shared labelled dataset, [`evals/scenarios.json`](evals/scenarios.json): 22 Messages with expected Intents (3 takeover ones also with an expected `agent`), 13 with expected facts, 4 Mixed questions. Used by the live smoke script (`scripts/scenarios.py`) and the in-process [eval runner](#eval-runner).
-- The [eval runner](#eval-runner): every scenario several times, Judges run synchronously with Evidence, aggregate scores per Intent and overall, the multi-intent Router threshold, retrieval recall@4, and a committed baseline that every run is compared against.
+- The [eval runner](#eval-runner): every scenario several times, Judges run synchronously with Evidence, aggregate scores per Intent and overall, the multi-intent Router threshold, retrieval recall@k, and a committed baseline that every run is compared against.
 - CI on every push and pull request: the test suite and a container smoke test.
 
 **Production plan (not implemented):**
@@ -372,7 +374,7 @@ Tool outputs (account data) are never logged. The mock fixture itself holds mock
   - a spike in `unsupported`, which could be an attack or a Router regression.
 - **Tracing:** add OpenTelemetry or LangSmith spans for each node and tool call, keyed by the existing `trace_id`.
 - **Grow the eval dataset:** add expected tools, and use low-scoring production traffic flagged by the Judges as a source of new cases. Run the eval runner in CI on every prompt, model or corpus change, and block a merge if Intent accuracy or the mean answer score drops below the baseline.
-- **More RAG metrics:** MRR and context precision next to recall@4, used to tune k, chunk size and the threshold.
+- **More RAG metrics:** MRR and context precision next to recall@k, used to tune k, chunk size and the threshold.
 
 ## Tech stack
 
@@ -556,10 +558,10 @@ Mock merchants:
 `scripts/eval.py` measures quality offline. It builds the production graph in-process (needs an LLM key, no running server), so the Judges see the Evidence that `/chat` doesn't return.
 
 ```bash
-uv run python -m scripts.eval                    # full eval: EVAL_RUNS runs per scenario + recall@4
+uv run python -m scripts.eval                    # full eval: EVAL_RUNS runs per scenario + recall@6
 EVAL_RUNS=1 uv run python -m scripts.eval        # cheaper: one run per scenario
 uv run python -m scripts.eval --save-baseline    # also copy this run over evals/baseline.json
-uv run python -m scripts.eval --retrieval-only   # only recall@4 against the index; no LLM key, no cost
+uv run python -m scripts.eval --retrieval-only   # only recall@6 against the index; no LLM key, no cost
 uv run python -m scripts.eval --rejudge evals/results/<file>.json   # re-score stored replies with the current Judges
 uv run python -m scripts.eval --rejudge evals/results/<file>.json --labels   # ... and score the new Judge on the human labels
 ```
@@ -571,14 +573,14 @@ uv run python -m scripts.eval --rejudge evals/results/<file>.json --labels   # .
 - **Per expected Intent and overall:** the same rates and Judge Scores, plus errors and missing verdicts.
 - **Mixed questions:** the mixed-question rate (share of judged runs where the `coverage` Judge listed ≥2 needed Intents) and the incomplete rate (share of those not fully answered). The coverage Judge's agreement with the 4 labelled Mixed scenarios is reported as a sanity check.
 - **Multi-intent Router threshold** (agreed before measuring): mixed-question rate **≥10%** and incomplete rate **≥50%** → "build multi-intent Router", otherwise "not justified". The baseline met it; Plans are the answer (below), so a run now prints "not justified" when Plans keep the incomplete rate low.
-- **Plans:** plan accuracy (the Plan's set of agents equals the labelled `intents_needed`, on the 6 labelled scenarios), and coverage, facts, tokens and latency p50/p90 **by plan type** (`single`, `parallel`, `dependent`). Routing: a Mixed scenario passes when the Plan's agents include every needed Intent; a single-intent one needs exactly its Intent.
+- **Plans:** plan accuracy on the 7 labelled Mixed scenarios, reported two ways: agent sets only (the Plan's set of agents equals the labelled `intents_needed`; the original number, gated at ≥90%) and **with plan type** (also the labelled `plan_type`, `parallel` or `dependent`; records from before the label count as sets only), and coverage, facts, tokens and latency p50/p90 **by plan type** (`single`, `parallel`, `dependent`). Routing: a Mixed scenario passes when the Plan's agents include every needed Intent; a single-intent one needs exactly its Intent.
 - **Success thresholds** (fixed before the orchestration run, printed PASS/FAIL): Mixed incomplete ≤40%; single-Step facts ≥ baseline −5pp and routing 100%; plan accuracy ≥90%.
-- **Retrieval recall@4:** on [`evals/retrieval.json`](evals/retrieval.json), 14 labelled Portuguese Knowledge questions with their expected Corpus URLs. A question hits when an expected URL is among the pages of the top 4 Chunks, computed against the index directly (no model). Misses are listed with the URLs that came back, to tell a Corpus gap from a ranking problem.
+- **Retrieval recall@k** (k = `TOP_K`, the Chunks the Knowledge Agent gets per search; now 6): on [`evals/retrieval.json`](evals/retrieval.json), 14 labelled Portuguese Knowledge questions with their expected Corpus URLs. A question hits when an expected URL is among the pages of the top k Chunks, computed against the index directly (no model). Misses are listed with the URLs that came back, to tell a Corpus gap from a ranking problem.
 - **Tokens:** total and per Intent, so the cost of a run is visible. A full run is 19 scenarios × 3 runs × (graph + 3 Judges); with 17 scenarios it was about 160k tokens.
 
 **Output.** Each run writes `evals/results/<UTC timestamp>.json` (gitignored) with metadata (commit, dirty tree, date, reply model, Judge model, Judge prompt hash, run count, dataset hashes), the sections above and every run record. A run record keeps the Judges' inputs: the Merchant, Sources, the full Evidence (uncapped), the Handoff Brief, the date the graph used, and `evidence_chars` / `evidence_truncated` (Evidence length before the `answer` Judge's 6000-character cap). It prints a summary and the deltas against the committed baseline [`evals/baseline.json`](evals/baseline.json): rates in percentage points, Judge Score means, Mixed/incomplete rates, tokens per run. A warning is printed when the reply model, Judge model, Judge prompt hash (sha256 of the Judge system prompts, rubrics and Evidence cap) or scenario dataset hash differ from the baseline's, since the deltas are then not like-for-like.
 
-**Re-judge.** `--rejudge <results file>` measures a Judge change on fixed replies: it loads the run records, runs the three Judges on `JUDGE_MODEL` with each record's stored inputs (no graph, no reply calls; failed runs stay unjudged), recomputes the aggregates and writes a new results file whose metadata has `rejudged_from` and the current Judge prompt hash (reply model, dataset hash and recall@4 are carried over). Results files from before records kept Evidence are refused. `--save-baseline` works with it too.
+**Re-judge.** `--rejudge <results file>` measures a Judge change on fixed replies: it loads the run records, runs the three Judges on `JUDGE_MODEL` with each record's stored inputs (no graph, no reply calls; failed runs stay unjudged), recomputes the aggregates and writes a new results file whose metadata has `rejudged_from` and the current Judge prompt hash (reply model, dataset hash and recall@k are carried over). Results files from before records kept Evidence are refused. `--save-baseline` works with it too.
 
 **Calibration (`answer` Judge vs human labels).** [`scripts/calibrate.py`](scripts/calibrate.py) measures whether the `answer` Judge agrees with a human on grounding, so a Judge change that raises the score can be told apart from a more lenient Judge:
 
@@ -629,6 +631,20 @@ Judge columns are mean Judge Scores.
 - Overall facts 78% (−4pp: support −9pp from the two new dependent scenarios, knowledge +8pp); `answer` 0.55 (+0.11), `coverage` 0.88 (+0.06). Tokens 370,828.
 - A multi-step reply costs about 2–2.5× the tokens of a single one; a dependent one is serial and the slowest. Details, live-check traces and the weak spots: [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md).
 
+### Retrieval tuning
+
+The baseline missed 2 of the 14 retrieval questions (`/duvidas/taxas/` and the Pix app-enablement page). One change at a time, each kept only if it didn't break the other questions, measured with `--retrieval-only` (local embeddings, no model):
+
+| Change | recall@4 | recall@6 | Notes |
+|---|---|---|---|
+| Baseline: 300 chars / 50 overlap, page title prefix, k=4 | 12/14 | 12/14 | taxas page's best Chunk ranked 13th |
+| **+ heading prefix** (a Chunk starting mid-section carries the heading above it) | 13/14 | **14/14** | fixes Pix; taxas page now 5th |
+| Heading prefix + 500-char Chunks (not kept) | 13/14 | - | fixes taxas, loses Pix; 14% of Chunks over the model's 128-token limit |
+| Heading prefix + 600-char Chunks (not kept) | 14/14 | - | 40% of Chunks truncated by the 128-token limit ([ADR 0003](docs/adr/0003-local-multilingual-embeddings.md)) |
+| **+ k 4→6**, threshold unchanged | - | **14/14** | kept |
+
+Kept: heading prefix and k=6 (`TOP_K`), Chunks stay at ~300 characters. recall@4 stays 13/14: "Quais as taxas da maquininha Getnet" is generic, and the rental and Link de Pagamento pages, which list prices and the words "taxas" and "maquininha", outrank the FAQ. The Knowledge Agent now sees 6 Chunks per search (about 600 more characters); Sources are still only the Chunks at or above the 0.5 threshold. With 14 questions every change moves recall by one question, so these numbers guide, they don't prove.
+
 ## Running the tests
 
 ```bash
@@ -662,7 +678,7 @@ There are three layers. The fast, deterministic tests come first; real LLM behav
 - **Observability:** the log line fields, Judge scoring/flagging, the `coverage` verdict, `run_judges` returning verdicts, Evidence reaching the `answer` Judge (and its cap), the Judge model setting and warning.
 - **Privacy:** each redaction pattern (formatted and bare) with negative cases, exception text, `user_ref`, every `LOG_MESSAGES` mode on request and Judge lines. Outside the logs (`tests/test_personal_data_views.py`): card-only masking keeps every other identifier (incl. a Luhn-valid bare CNPJ), Turns and briefs (written and rewritten) are stored without card numbers, and the Operator detail and Queue are redacted unless the caller holds the open claim (unclaimed, another Operator's, ended Handoff on Review).
 - **Scenario checking:** the pure function that scores routing and facts; the shared dataset loads and validates.
-- **Eval runner:** aggregation over hand-built run records (pass rates, means, Mixed and incomplete rates, threshold decision, baseline deltas), the runner wiring with a fake graph and Judge model, and recall@4 with a fake index.
+- **Eval runner:** aggregation over hand-built run records (pass rates, means, Mixed and incomplete rates, threshold decision, baseline deltas), the runner wiring with a fake graph and Judge model, and recall@k with a fake index.
 - **Ingestion:** the extraction XPath, on saved HTML fixtures.
 
 **2. End-to-end scenarios (`scripts/scenarios.py`) and the eval runner (`scripts/eval.py`).** The scenarios run against the real container and the real LLM: the 10 challenge Messages, 3 Router edge cases (prompt injection, another Merchant's data, a Portuguese Message), 4 Mixed questions and 2 anonymous-visitor scenarios. Each gets a ✓/✗ on the expected Intent and on its expected facts, and the answers and Sources are printed for review. Before the Mixed questions, routing was consistently 13/13 and facts varied between runs (6/7, 7/7 and 5/7, the first before a fact was corrected; see the diary), mostly from nondeterministic retrieval. The [eval runner](#eval-runner) runs the same dataset in-process several times, with Judge Scores, so this variance is measured instead of eyeballed.
@@ -681,7 +697,7 @@ It uses no secrets: the app starts and builds its index without an LLM key, and 
   - no Support tool is called for another or unknown `user_id`;
   - the reply is in the Message's language.
 - **Golden dataset + LLM-as-judge:** built as the [eval runner](#eval-runner) (repeated runs, aggregate Judge Scores, baseline deltas). Next: thresholds on the aggregates that fail a CI job, and Judges calibrated against human labels.
-- **Retrieval evaluation:** recall@4 is built; MRR is next. It isolates RAG regressions from generation regressions.
+- **Retrieval evaluation:** recall@k is built; MRR is next. It isolates RAG regressions from generation regressions.
 - **Adversarial suite:** prompt injection, cross-Merchant access, PII fishing, off-topic and harmful requests, all expected to end as `unsupported` with no tool calls.
 - **Failure injection:** a stubbed provider that times out, returns 429 or returns malformed tool calls, plus an empty corpus and web search being down. Assert the documented 503/fallback behaviour.
 - **Scenarios in CI:** the smoke test already exists (above); next, run the scenarios against it with an LLM key. The paid LLM suites run on prompt, model or corpus changes and nightly.
@@ -715,10 +731,10 @@ It uses no secrets: the app starts and builds its index without an LLM key, and 
 │   ├── scenarios.py        # end-to-end scenario runner against a running API
 │   ├── eval.py             # in-process eval runner: repeated runs, Judges, aggregates, baseline deltas
 │   ├── calibrate.py        # answer Judge vs human labels: sample, label, κ report
-│   └── retrieval.py        # recall@4 of the Corpus search
+│   └── retrieval.py        # recall@k of the Corpus search
 ├── evals/
 │   ├── scenarios.json      # shared scenario dataset (smoke script + eval runner)
-│   ├── retrieval.json      # labelled Knowledge questions for recall@4
+│   ├── retrieval.json      # labelled Knowledge questions for recall@k
 │   ├── baseline.json       # committed baseline results
 │   ├── calibration/        # calibration set + human labels (JSONL)
 │   └── results/            # per-run results (gitignored)
@@ -764,16 +780,16 @@ The README (`11`, `12`) and the video came after the timebox.
 - **Judges and history:** the Judges see only the current Message, not the Conversation history, so a short follow-up ("It's the Smart one") can get a falsely low route/answer score.
 - ~~**Judges and anonymous visitors:** the `coverage` Judge wasn't told the visitor is anonymous, so it scored the login reply as unanswered (0.2–0.3).~~ **Fixed:** it now gets the Merchant line and a rule that, for an anonymous visitor, asking them to log in fully answers a `support` part (live: 0.2 → 1.0).
 - **Identity:** the Merchant comes from a verified JWT, but tokens are issued by a demo "log in as" endpoint, not a real identity provider; no refresh or revocation.
-- **Get Clássica:** the Corpus has little on it, so comparing it with Get Smart is weak.
+- **Get Clássica:** the Corpus has little on it, so comparing it with Get Smart is weak. The Knowledge prompt now says a comparison needs results for both sides, and to say which side is missing instead of ranking them (answer-quality ticket 08); not yet checked live.
 - **Crediário installments:** retrieval sometimes misses the answer even though the Corpus has it. Since the human takeover, the Knowledge Agent sometimes escalates on that miss instead of saying it couldn't find the answer.
 - **Sources:** they can be noisy (every Chunk above the threshold from every search), so filter them to the ones the answer uses.
 - **`steps`:** it counts tool calls that the limit blocked.
 - ~~**Answer Judge vs. web search:** the Judge sees only the answer and the Source URLs/titles, not what the tools returned, and runs on the same model that wrote the reply.~~ **Fixed** in the improvement run: the `answer` Judge now rates the reply against the Evidence (capped tool output), and `JUDGE_MODEL` defaults to a different model family. Remaining: the Judges are not calibrated against human labels.
 - ~~**Semantic quality:** Judge Scores existed only as single log lines, with no aggregate, baseline or repeated runs.~~ **Closed** in the improvement run by the [eval runner](#eval-runner): aggregate Judge Scores per Intent, a committed baseline with deltas, the `coverage` Judge and recall@4.
 - ~~**Multi-intent Router:** justified but not built.~~ **Built** as Plans ([orchestration](#overview), [ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)): Mixed incomplete 92% → 40%. Remaining:
-  - The Router over-uses `depends_on`: Mixed questions that could run in parallel ("why is Caixa 1 offline, and how do I set up Wi-Fi?", deposits + receivables advance) often get a dependent Plan, so they run serially (slower) and the route Judge scores them low. Plan accuracy compares agent sets only, so it doesn't see this.
+  - The Router over-uses `depends_on`: Mixed questions that could run in parallel ("why is Caixa 1 offline, and how do I set up Wi-Fi?", deposits + receivables advance) often get a dependent Plan, so they run serially (slower) and the route Judge scores them low. The Router prompt rule was narrowed (dependent only when the Knowledge answer changes with Support's findings, with few-shot pairs) and plan accuracy now also checks the plan type; not yet re-measured live.
   - Dependent replies drop facts: the Synthesizer sometimes leaves out account details from Support ("offline", "2.4 GHz") or the fix hint ("another card"); dependent facts 55%. Prompt rule and a `synth_dropped_facts` count added (answer-quality ticket 07); not yet re-measured live.
-  - Occasionally (1 in 5 live) a Message with an action request plus a product question ("dispute this chargeback for me, and how does Pix work?") is planned as `unsupported`, dropping the product part.
+  - Occasionally (1 in 5 live) a Message with an action request plus a product question ("dispute this chargeback for me, and how does Pix work?") is planned as `unsupported`, dropping the product part. The Router prompt now sends action requests to Support (with this example) and the Message is a labelled scenario; not yet re-measured live.
   - On an escalated Step the Synthesizer writes "I couldn't find…" before the transfer message. The prompt now shows that Step as handed over, with a rule not to call it unanswered (ticket 07); not yet checked live.
   - The Synthesizer, Critic and Replan fall back on model errors instead of returning 503, so a provider outage there degrades the reply silently (logged).
   - Only Support → Knowledge dependencies; at most 3 Steps and one Replan.

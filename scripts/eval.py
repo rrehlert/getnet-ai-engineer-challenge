@@ -2,10 +2,10 @@
 
 Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE] [--labels [FILE]]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
-with Evidence, measures retrieval recall@4 on `evals/retrieval.json`, writes
+with Evidence, measures retrieval recall@k (k = TOP_K) on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
-`--retrieval-only` measures just recall@4 against the Corpus index (no LLM key needed).
+`--retrieval-only` measures just recall@k against the Corpus index (no LLM key needed).
 `--rejudge` re-scores a results file's stored replies with the current Judges (no graph).
 `--labels` adds a `calibration` block: the `answer` Judge vs human labels (`scripts/calibrate.py`).
 """
@@ -143,17 +143,33 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
     return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
 
 
+def _plan_shape_ok(record: Record) -> bool:
+    """Right agent set and, when the scenario labels one, the right plan type (`parallel`/`dependent`)."""
+    expected = record.get("expected_plan_type")  # absent in records from before the label: the set decides
+    return record.get("plan_ok") is True and (expected is None or record.get("plan_type") == expected)
+
+
 def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
-    """Labelled scenarios only: runs whose set of Plan agents == `intents_needed` (a failed run is wrong)."""
+    """Labelled scenarios only (a failed run is wrong), two ways: `correct`/`rate` = the set of Plan agents ==
+    `intents_needed` (the original metric, kept comparable); `typed_correct`/`typed_rate` = that and the plan type."""
     scenarios = {}
     for sid, records in by_scenario.items():
         if not records[0]["intents_needed"]:
             continue
+        runs = len(records)
         correct = sum(r.get("plan_ok") is True for r in records)
-        scenarios[sid] = {"runs": len(records), "correct": correct, "rate": _rate(correct, len(records))}
+        typed = sum(_plan_shape_ok(r) for r in records)
+        scenarios[sid] = {
+            "runs": runs, "correct": correct, "rate": _rate(correct, runs),
+            "typed_correct": typed, "typed_rate": _rate(typed, runs),
+        }
     runs = sum(s["runs"] for s in scenarios.values())
     correct = sum(s["correct"] for s in scenarios.values())
-    return {"scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs)}
+    typed = sum(s["typed_correct"] for s in scenarios.values())
+    return {
+        "scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs),
+        "typed_correct": typed, "typed_rate": _rate(typed, runs),
+    }
 
 
 def _percentile(values: list[float], p: float) -> float | None:
@@ -215,8 +231,9 @@ def _single_step_runs(records: list[Record]) -> list[Record]:
 
 
 def _plan_accuracy_of(results: dict) -> dict:
-    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)."""
-    if "plan_accuracy" in results:
+    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)
+    or before the plan type check (no `typed_correct`: equals sets only)."""
+    if "typed_correct" in results.get("plan_accuracy", {}):
         return results["plan_accuracy"]
     by_scenario: dict[str, list[Record]] = defaultdict(list)
     for r in results.get("runs", []):
@@ -329,6 +346,7 @@ def _judge(judge_model: Any, privacy: LogPrivacy, record: Record) -> dict:
         user_id=record["user_id"],
         handoff=record["handoff"],
         plan=record["plan"],
+        today=date.fromisoformat(record["today"]),
     )
     return {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
 
@@ -350,6 +368,7 @@ def _run_once(
         "user_id": scenario.user_id,
         "expected_intent": scenario.intent,
         "intents_needed": scenario.intents_needed,
+        "expected_plan_type": scenario.plan_type,  # dataset label (parallel|dependent); None: not checked
         "intent": None,
         "agent": None,
         "answer": None,
@@ -421,7 +440,7 @@ def run_eval(
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@4 on `retrieval_set`. `today` is the date
+    With an `index`, the results also carry recall@k on `retrieval_set`. `today` is the date
     provider the graph's Agents use, recorded per run.
     """
     now = now or datetime.now(UTC)
@@ -449,7 +468,7 @@ def run_eval(
 
 
 def _results(metadata: dict, records: list[Record], retrieval: dict | None) -> dict:
-    """A results file: metadata, aggregates, token totals, recall@4 (if measured) and the run records."""
+    """A results file: metadata, aggregates, token totals, recall@k (if measured) and the run records."""
     aggregates = aggregate(records)
     results = {
         "metadata": metadata,
@@ -508,7 +527,7 @@ def run_retrieval(
     out_dir: Path = RESULTS_DIR,
     now: datetime | None = None,
 ) -> Path:
-    """recall@4 only (no model): writes a results file with metadata and the `retrieval` section."""
+    """recall@k only (no model): writes a results file with metadata and the `retrieval` section."""
     now = now or datetime.now(UTC)
     results = {
         "metadata": {**_run_metadata(now), "retrieval_only": True, "retrieval_sha256": _sha256(retrieval_set)},
@@ -560,10 +579,15 @@ def _num(value: float | None, fmt: str) -> str:
 def _plan_accuracy_lines(results: dict) -> list[str]:
     accuracy = _plan_accuracy_of(results)
     lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {_pct(accuracy['rate'])}"
-             f" (labelled scenarios, threshold ≥{PLAN_ACCURACY_MIN:.0%})"]
+             f" (labelled scenarios, agent sets only, threshold ≥{PLAN_ACCURACY_MIN:.0%})",
+             f"  with plan type {accuracy['typed_correct']}/{accuracy['runs']} = {_pct(accuracy['typed_rate'])}"
+             " (agent sets and parallel/dependent)"]
     for sid, s in accuracy["scenarios"].items():
         message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
-        lines.append(f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}  {message}")
+        lines.append(
+            f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}"
+            f"  with type {s['typed_correct']}/{s['runs']} = {_pct(s['typed_rate'])}  {message}"
+        )
     return lines
 
 
@@ -798,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="In-process eval runner")
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
-    modes.add_argument("--retrieval-only", action="store_true", help="only recall@4 on the Corpus index (no LLM key)")
+    modes.add_argument("--retrieval-only", action="store_true", help="only recall@k on the Corpus index (no LLM key)")
     parser.add_argument(
         "--rejudge", type=Path, metavar="RESULTS_FILE",
         help="re-score the stored replies of a results file with the current Judges on JUDGE_MODEL (no graph)",

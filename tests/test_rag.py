@@ -38,9 +38,26 @@ def test_every_chunk_is_small_and_prefixed_with_the_page_title(tmp_path):
     for chunk in chunks:
         title, _, passage = chunk.text.partition("\n")
         assert title == "Perguntas frequentes: Pix"
+        passage = passage.removeprefix("Como contratar o Pix?\n")  # heading prefix, tested below
         assert 0 < len(passage) <= 300
         assert chunk.url == page.url and chunk.title == page.title
     assert "apelido" in chunks[0].text
+
+
+def test_a_chunk_that_starts_mid_section_carries_its_heading(tmp_path):
+    page = load_page(write(tmp_path, "pix.md", PAGE))
+
+    chunks = chunk_page(page, size=300, overlap=50)
+
+    mid_section = [c for c in chunks if not c.text.partition("\n")[2].startswith("## ")]
+    assert mid_section
+    for chunk in mid_section:
+        title, heading, passage = chunk.text.split("\n", 2)
+        assert title == "Perguntas frequentes: Pix"
+        assert heading == "Como contratar o Pix?"
+        assert 0 < len(passage) <= 300
+    # A chunk that starts at its heading doesn't repeat it.
+    assert chunks[0].text.count("O que são Chaves Pix?") == 1
 
 
 def test_collection_name_changes_with_corpus_model_and_chunking(tmp_path):
@@ -52,6 +69,7 @@ def test_collection_name_changes_with_corpus_model_and_chunking(tmp_path):
     assert base != collection_name(files, model="m2", size=300, overlap=50)
     assert base != collection_name(files, model="m1", size=400, overlap=50)
     assert base != collection_name(files, model="m1", size=300, overlap=20)
+    assert base != collection_name(files, model="m1", size=300, overlap=50, chunking="other")
     a.write_text(PAGE + "\nnova linha", encoding="utf-8")
     assert base != collection_name(files, model="m1", size=300, overlap=50)
     # Chroma names: 3-512 chars of [a-zA-Z0-9._-].

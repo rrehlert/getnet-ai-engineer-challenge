@@ -1,14 +1,16 @@
 """RAG index over the Corpus (ADR 0002, 0003).
 
-Pages (`corpus/*.md`) are split into small Chunks prefixed with the page title,
-embedded locally with fastembed and stored in a persistent Chroma collection
-(cosine). The collection name hashes the corpus, model and chunking params, so
-an unchanged corpus reuses the index and any change rebuilds it.
+Pages (`corpus/*.md`) are split into small Chunks prefixed with the page title
+and, when the Chunk starts mid-section, the heading above it; embedded locally
+with fastembed and stored in a persistent Chroma collection (cosine). The
+collection name hashes the corpus, model and chunking params, so an unchanged
+corpus reuses the index and any change rebuilds it.
 """
 
 import hashlib
 import json
 import logging
+import re
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +23,9 @@ from app.graph import Source, dedup_sources
 EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 CHUNK_SIZE = 300
 CHUNK_OVERLAP = 50
-TOP_K = 4
+# Version of the Chunk text format, hashed into the collection name: bump it when `chunk_page` changes.
+CHUNKING = "title+heading"
+TOP_K = 6  # Chunks per search_corpus call (and the k of the retrieval eval)
 CORPUS_DIR = Path(__file__).resolve().parent.parent / "corpus"
 
 log = logging.getLogger(__name__)
@@ -36,7 +40,7 @@ class Page:
 
 @dataclass(frozen=True)
 class Chunk:
-    text: str  # "<page title>\n<Chunk>"
+    text: str  # "<page title>\n[<heading>\n]<Chunk>"
     url: str
     title: str
 
@@ -59,20 +63,30 @@ def load_page(path: Path) -> Page:
     return Page(url=meta["url"], title=meta["title"], body=body.strip())
 
 
+_HEADING = re.compile(r"^#{1,6} +(.+)$", re.MULTILINE)
+
+
 def chunk_page(page: Page, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP) -> list[Chunk]:
-    splitter = RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=overlap)
-    return [
-        Chunk(text=f"{page.title}\n{piece}", url=page.url, title=page.title)
-        for piece in splitter.split_text(page.body)
-    ]
+    """Chunks of at most `size` chars of body, each prefixed with the page title and, when it starts
+    mid-section, the nearest heading above it (so a FAQ answer is embedded with its question)."""
+    splitter = RecursiveCharacterTextSplitter(chunk_size=size, chunk_overlap=overlap, add_start_index=True)
+    headings = [(m.start(), m.group(1).strip()) for m in _HEADING.finditer(page.body)]
+    chunks = []
+    for doc in splitter.create_documents([page.body]):
+        start = doc.metadata["start_index"]
+        above = [(pos, h) for pos, h in headings if pos <= start]
+        mid_section = above and above[-1][0] < start  # a Chunk that starts at its heading already has it
+        prefix = f"{page.title}\n{above[-1][1]}" if mid_section else page.title
+        chunks.append(Chunk(text=f"{prefix}\n{doc.page_content}", url=page.url, title=page.title))
+    return chunks
 
 
 def corpus_files(corpus_dir: Path = CORPUS_DIR) -> list[Path]:
     return sorted(corpus_dir.glob("*.md"))
 
 
-def collection_name(files: Iterable[Path], model: str, size: int, overlap: int) -> str:
-    digest = hashlib.sha256(f"{model}|{size}|{overlap}".encode())
+def collection_name(files: Iterable[Path], model: str, size: int, overlap: int, chunking: str = CHUNKING) -> str:
+    digest = hashlib.sha256(f"{model}|{size}|{overlap}|{chunking}".encode())
     for path in sorted(files):
         digest.update(path.name.encode())
         digest.update(path.read_bytes())
