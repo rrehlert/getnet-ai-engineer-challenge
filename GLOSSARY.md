@@ -129,7 +129,7 @@ The aspect an LLM judge rates after a reply is sent. `route` asks whether the In
 _Avoid_: Judge kind, eval category
 
 **Judge Score**:
-A 0–1 rating of one Message under one Judge Type. A score below 0.7 is flagged.
+A 0–1 rating of one Message under one Judge Type. A score below 0.7 is flagged. The `answer` Judge Score of a claim-shaped reply is computed from the Judge's claim checklist (share of supported claims, minus 0.5 per unsupported major claim), not given by the Judge.
 _Avoid_: Eval score, rating, confidence
 
 **Mixed question**:

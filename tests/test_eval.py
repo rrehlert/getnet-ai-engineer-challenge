@@ -21,7 +21,7 @@ from scripts.eval import (
     summarize,
     threshold_decision,
 )
-from tests.test_observability import FakeJudgeModel, coverage, verdict
+from tests.test_observability import FakeJudgeModel, coverage, grounded, verdict
 
 
 def record(
@@ -258,7 +258,7 @@ def support(state):
 
 
 def judge_model():
-    return FakeJudgeModel(messages=itertools.cycle([verdict(1.0), verdict(0.5), coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)]))
+    return FakeJudgeModel(messages=itertools.cycle([verdict(1.0), grounded(0.5), coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)]))
 
 
 def run_eval_with(tmp_path, graph=None, runs=2, **kwargs):
