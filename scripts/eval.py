@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from app.graph import agent_for_result
-from app.judge import EVIDENCE_CAP, JUDGES, evidence_chars, run_judges
+from app.judge import EVIDENCE_CAP, JUDGES, evidence_chars, judge_prompt_sha256, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
@@ -42,7 +42,7 @@ ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
 BASELINE = ROOT / "evals" / "baseline.json"
 # Metadata that must match the baseline's for deltas to be like-for-like.
-LIKE_FOR_LIKE_FIELDS = ("reply_model", "judge_model", "dataset_sha256")
+LIKE_FOR_LIKE_FIELDS = ("reply_model", "judge_model", "judge_prompt_sha256", "dataset_sha256")
 DEFAULT_RUNS = 3
 
 MIXED_RATE_THRESHOLD = 0.10
@@ -437,6 +437,7 @@ def run_eval(
             **_run_metadata(now),
             "reply_model": reply_model,
             "judge_model": judge_model_name,
+            "judge_prompt_sha256": judge_prompt_sha256(),
             "eval_runs": runs,
             "dataset_sha256": hashlib.sha256(raw).hexdigest(),
             **({"retrieval_sha256": _sha256(retrieval_set)} if index is not None else {}),

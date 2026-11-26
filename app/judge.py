@@ -4,6 +4,7 @@ Runs after the reply is sent; failures are logged, never raised. `run_judges` al
 returns the verdicts, so the eval runner can aggregate them.
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -200,6 +201,23 @@ def _coverage_input(message: str, intent: Intent, answer: str, user_id: str | No
     merchant = ANONYMOUS_MERCHANT if user_id is None else user_id
     human = f"Merchant: {merchant}\nMessage: {message}\nIntent chosen: {intent}\nReply: {answer}"
     return [("system", system), ("human", human)]
+
+
+def judge_prompt_sha256() -> str:
+    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence cap: the eval runner
+    records it so Judge Scores from different Judge prompts are not compared unawares."""
+    parts = {
+        "route": ROUTE_PROMPT,
+        "answer": ANSWER_PROMPT,
+        "answer_rubrics": ANSWER_RUBRICS,
+        "escalation_rubric": ESCALATION_RUBRIC,
+        "anonymous_support_rubric": ANONYMOUS_SUPPORT_RUBRIC,
+        "anonymous_merchant": ANONYMOUS_MERCHANT,
+        "anonymous_coverage_rule": ANONYMOUS_COVERAGE_RULE,
+        "coverage": COVERAGE_PROMPT,
+        "evidence_cap": EVIDENCE_CAP,
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 # Judge Type -> (structured output schema, prompt builder)

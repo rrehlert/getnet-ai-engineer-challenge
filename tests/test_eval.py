@@ -790,3 +790,20 @@ def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
     assert product["evidence_chars"] > 7000 and product["evidence_truncated"] is True
     assert account["handoff"] == {"summary": "terminal offline"}
     assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
+
+
+def test_metadata_carries_the_judge_prompt_hash_which_changes_with_a_rubric(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    _, results = run_eval_with(tmp_path, runs=1)
+    before = results["metadata"]["judge_prompt_sha256"]
+    monkeypatch.setitem(judge_module.ANSWER_RUBRICS, "knowledge", "A different rubric.")
+
+    assert len(before) == 64
+    assert judge_module.judge_prompt_sha256() != before
+
+
+def test_comparison_warns_when_the_judge_prompts_differ():
+    text = format_comparison(results_of([record()], judge_prompt_sha256="new"), results_of([record()]))
+
+    assert "WARNING: judge_prompt_sha256 differs" in text
