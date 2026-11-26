@@ -117,6 +117,8 @@ class Evidence(TypedDict):
 
     tool: str
     content: str
+    # Multi-step Plans only: the id of the Step whose specialist saw it (the `answer` Judge groups by it).
+    step: NotRequired[int]
 
 
 HISTORY_TURNS = 10  # Turns of history the Agents see before the current Message
@@ -395,7 +397,7 @@ def run_step(step_input: StepInput, specialists: dict[str, Node]) -> dict:
         "sub_question": step["sub_question"],
         "answer": update.get("answer", ""),
         "sources": update.get("sources", []),
-        "evidence": update.get("evidence", []),
+        "evidence": [{**e, "step": step["id"]} for e in update.get("evidence", [])],
         "escalation_reason": specialist_reason(update),
         "trace": steps,
         "tokens": tokens,

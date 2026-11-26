@@ -130,3 +130,126 @@ def test_eval_and_rejudge_judge_each_record_against_its_stored_today(tmp_path, m
     assert {s["today"] for s in seen[:-1]} == {TODAY}
     assert seen[-1]["today"] == date(2026, 11, 20)
     assert json.loads(path.read_text())["runs"][0]["today"] == "2026-11-20"
+
+
+# Ticket 05: the Evidence cap applies per Step, plus a total hard cap.
+
+def item(step, chars, tool="search_corpus", fill="x"):
+    e = {"tool": tool, "content": fill * chars}
+    return e if step is None else {**e, "step": step}
+
+
+def kept(text):
+    """The Evidence text before the truncation marker."""
+    return text.split("\n[Evidence truncated:")[0]
+
+
+def test_single_step_evidence_is_cut_at_6000_characters_with_the_marker_and_no_step_header():
+    from app.judge import evidence_truncated, format_evidence
+
+    text = format_evidence([item(None, 7000)])
+
+    assert "Step" not in text
+    assert len(kept(text)) == 6000 and "[Evidence truncated:" in text
+    assert evidence_truncated([item(None, 7000)]) is True
+    assert evidence_truncated([item(None, 5000)]) is False
+
+
+def test_each_step_gets_its_own_cap_so_a_long_step_does_not_crowd_out_the_next():
+    from app.judge import evidence_truncated, format_evidence
+
+    both_under = [item(1, 5000, fill="a"), item(2, 5000, fill="b")]
+    text = format_evidence(both_under)
+    # 10000 characters in total, each Step under 6000: nothing cut.
+    assert "truncated" not in text and "a" * 5000 in text and "b" * 5000 in text
+    assert evidence_truncated(both_under) is False
+
+    long_first = [item(1, 9000, fill="a"), item(2, 100, fill="b")]
+    step1, step2 = format_evidence(long_first).split("Step 2")
+    assert "[Evidence truncated:" in step1 and "a" * 6100 not in step1
+    assert "b" * 100 in step2 and "truncated" not in step2
+    assert evidence_truncated(long_first) is True
+
+
+def test_multi_step_evidence_is_grouped_by_step_with_a_header_per_step():
+    from app.judge import format_evidence
+
+    evidence = [item(1, 10, "get_terminals"), item(2, 10, "search_corpus"), item(1, 10, "get_sales")]
+    step1, step2 = format_evidence(evidence).split("Step 2")
+
+    assert step1.startswith("Step 1") and "get_terminals" in step1 and "get_sales" in step1
+    assert "search_corpus" in step2 and "get_sales" not in step2
+
+
+def test_total_cap_cuts_all_the_evidence_at_18000_characters_with_the_marker():
+    from app.judge import evidence_truncated, format_evidence
+
+    evidence = [item(i, 5900) for i in (1, 2, 3, 4)]  # a Replan can add Steps; each under its cap
+    text = format_evidence(evidence)
+
+    assert len(kept(text)) == 18000 and "[Evidence truncated:" in text
+    assert evidence_truncated(evidence) is True
+
+
+PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Por que o Caixa 1 está offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "Como configuro o Wi-Fi?", "depends_on": []},
+]
+PLAN_EVIDENCE = [
+    {"tool": "get_terminals", "content": "Caixa 1 offline desde ontem", "step": 1},
+    {"tool": "search_corpus", "content": "Wi-Fi: Menu > Configurações > Rede", "step": 2},
+]
+
+
+def answer_input(model):
+    _route, answer, _cov = model.seen
+    return answer[0].content, answer[-1].content
+
+
+def test_multi_step_answer_judge_gets_the_plan_a_rubric_per_step_and_evidence_by_step():
+    from app.judge import ANSWER_RUBRICS
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN, evidence=PLAN_EVIDENCE, today=TODAY)
+    system, human = answer_input(model)
+
+    assert "Step 1 (support): " + ANSWER_RUBRICS["support"] in system
+    assert "Step 2 (knowledge): " + ANSWER_RUBRICS["knowledge"] in system
+    assert "Rubric for Intent" not in system
+    assert "Plan:" in human and "Por que o Caixa 1 está offline?" in human and "Como configuro o Wi-Fi?" in human
+    step1, step2 = human.split("Evidence: ")[1].split("Step 2:")
+    assert step1.startswith("Step 1:") and "get_terminals" in step1 and "search_corpus" not in step1
+    assert "search_corpus" in step2
+
+
+def test_anonymous_multi_step_login_step_gets_the_login_rubric():
+    from app.judge import ANONYMOUS_SUPPORT_RUBRIC, ANSWER_RUBRICS
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN, evidence=PLAN_EVIDENCE[1:], user_id=None)
+    system, _ = answer_input(model)
+
+    assert "Step 1 (support): " + ANONYMOUS_SUPPORT_RUBRIC in system
+    assert "Step 2 (knowledge): " + ANSWER_RUBRICS["knowledge"] in system
+
+
+def test_single_step_answer_judge_input_has_one_rubric_and_no_plan():
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN[:1], evidence=[{"tool": "get_terminals", "content": "Caixa 1 offline", "step": 1}])
+    system, human = answer_input(model)
+
+    assert "Rubric for Intent 'support':" in system and "Step 1 (support)" not in system
+    assert "Plan:" not in human and "Step 1:" not in human
+
+
+def test_judge_prompt_hash_covers_the_total_evidence_cap(monkeypatch):
+    import app.judge as judge_module
+
+    before = judge_module.judge_prompt_sha256()
+    monkeypatch.setattr(judge_module, "EVIDENCE_TOTAL_CAP", 1)
+
+    assert judge_module.judge_prompt_sha256() != before

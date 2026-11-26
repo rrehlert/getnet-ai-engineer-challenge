@@ -13,15 +13,17 @@ from datetime import date
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, Field, model_validator
 
-from app.graph import LOGIN_INTENTS, Evidence, Intent, single_step_plan
+from app.graph import LOGIN_INTENTS, Evidence, Intent, is_multi_step, single_step_plan
 from app.observability import LogPrivacy, emit
 from app.router import INTENT_POLICY
 
 log = logging.getLogger(__name__)
 
 FLAG_BELOW = 0.7
-# Total characters of Evidence shown to the `answer` Judge.
+# Characters of Evidence shown to the `answer` Judge per Step (a single-Step reply: in total),
+# so one long Step can't crowd the others out; and a hard cap on all of it.
 EVIDENCE_CAP = 6000
+EVIDENCE_TOTAL_CAP = 18000
 
 
 class Verdict(BaseModel):
@@ -114,13 +116,25 @@ ANONYMOUS_COVERAGE_RULE = (
 # Today is in the Judge input: without it the Judge fails correct "yesterday" dates as invented.
 DATE_RULE = "\nRelative dates (today, yesterday) are resolved against Today."
 
-ANSWER_PROMPT = (
-    """You judge a reply from Getnet merchant support.
+ANSWER_BASE = """You judge a reply from Getnet merchant support.
 Evidence is the tool output the Agent actually saw while answering. A claim that the
 Evidence does not support counts against the reply, however plausible it sounds.
 Rate only correctness and grounding of what the reply says. Missing parts are scored by a
 separate coverage Judge; do not lower the score for omissions.
-Rubric for Intent '{intent}': {rubric} Score 0-1."""
+"""
+
+ANSWER_PROMPT = ANSWER_BASE + "Rubric for Intent '{intent}': {rubric} Score 0-1." + DATE_RULE + NO_PERSONAL_DATA
+
+# A multi-step Plan (ADR 0007): each Step's specialist answered part of the Message with its own
+# tools, so each part is held to that Step's rubric and Evidence, not the primary Intent's.
+ANSWER_PLAN_PROMPT = (
+    ANSWER_BASE
+    + """The reply answers a Plan of several Steps (listed in the input); the Evidence is grouped by
+the Step whose Agent saw it. Judge each part of the reply by the rubric of the Step it answers,
+against the Evidence of every Step.
+Rubric per Step:
+{rubrics}
+Score 0-1."""
     + DATE_RULE
     + NO_PERSONAL_DATA
 )
@@ -144,23 +158,60 @@ answered, lower the more of the Message is left unanswered."""
 )
 
 
-def _evidence_text(evidence: Sequence[Evidence]) -> str:
-    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+def _evidence_text(evidence: Sequence[Evidence], start: int = 1) -> str:
+    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, start))
 
 
 def evidence_chars(evidence: Sequence[Evidence]) -> int:
-    """Characters of Evidence the `answer` Judge would see before the cap (above `EVIDENCE_CAP`: truncated)."""
+    """Characters of Evidence before the caps (all items, no Step headers)."""
     return len(_evidence_text(evidence))
 
 
-def format_evidence(evidence: Sequence[Evidence]) -> str:
-    """Evidence items in order, cut at `EVIDENCE_CAP` characters in total with a marker."""
+def by_step(evidence: Sequence[Evidence]) -> list[tuple[int | None, list[Evidence]]]:
+    """Evidence items grouped by the Step that produced them, Steps in id order (untagged: None, first)."""
+    groups: dict[int | None, list[Evidence]] = {}
+    for e in evidence:
+        groups.setdefault(e.get("step"), []).append(e)
+    return sorted(groups.items(), key=lambda g: -1 if g[0] is None else g[0])
+
+
+def _cut(text: str, cap: int) -> tuple[str, int]:
+    """`text` cut at `cap` characters with a marker, and how many characters were cut."""
+    if len(text) <= cap:
+        return text, 0
+    cut = len(text) - cap
+    return text[:cap] + f"\n[Evidence truncated: {cut} more characters cut]", cut
+
+
+def _capped_evidence(evidence: Sequence[Evidence]) -> tuple[str, int]:
+    """The Evidence text the Judges see, and the characters the caps cut (0: nothing cut).
+    One Step (or untagged Evidence): items in order, cut at `EVIDENCE_CAP`. Several Steps: one
+    block per Step under a `Step <id>` header, each cut at `EVIDENCE_CAP`. Then all of it at
+    `EVIDENCE_TOTAL_CAP`. Items are numbered across Steps."""
     if not evidence:
-        return "(none)"
-    text = _evidence_text(evidence)
-    if len(text) <= EVIDENCE_CAP:
-        return text
-    return text[:EVIDENCE_CAP] + f"\n[Evidence truncated: {len(text) - EVIDENCE_CAP} more characters cut]"
+        return "(none)", 0
+    groups = by_step(evidence)
+    if len(groups) == 1:
+        text, cut = _cut(_evidence_text(evidence), EVIDENCE_CAP)
+    else:
+        blocks, cut, start = [], 0, 1
+        for step, items in groups:
+            block, step_cut = _cut(_evidence_text(items, start), EVIDENCE_CAP)
+            blocks.append(f"Step {step}:\n{block}")
+            cut, start = cut + step_cut, start + len(items)
+        text = "\n\n".join(blocks)
+    text, total_cut = _cut(text, EVIDENCE_TOTAL_CAP)
+    return text, cut + total_cut
+
+
+def format_evidence(evidence: Sequence[Evidence]) -> str:
+    """The Evidence as the Judges see it: per-Step blocks and caps (see `_capped_evidence`)."""
+    return _capped_evidence(evidence)[0]
+
+
+def evidence_truncated(evidence: Sequence[Evidence]) -> bool:
+    """True if a cap cut any of this Evidence from the `answer` Judge's input."""
+    return _capped_evidence(evidence)[1] > 0
 
 
 def format_plan(plan: Sequence[dict] | None, intent: Intent) -> str:
@@ -188,6 +239,14 @@ def format_history(history: Sequence[dict]) -> str:
     return "\n".join(f"{t['role']}: {t['content']}" for t in history) or "(none)"
 
 
+def answer_rubric(intent: Intent, user_id: str | None) -> str:
+    """The `answer` rubric for one Intent (a Step's agent); the login rubric for an anonymous
+    visitor's `support` / `human`."""
+    if user_id is None and intent in LOGIN_INTENTS:
+        return ANONYMOUS_SUPPORT_RUBRIC
+    return ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
+
+
 def _answer_input(
     message: str,
     intent: Intent,
@@ -198,16 +257,18 @@ def _answer_input(
     handoff: dict | None = None,
     history: Sequence[dict] = (),
     today: date | None = None,
+    plan: Sequence[dict] | None = None,
     **_,
 ) -> list[tuple[str, str]]:
+    # An escalated Turn is judged on its Handoff Brief, multi-step or not.
+    per_step = handoff is None and is_multi_step(plan)
     if handoff is not None:
         rubric = ESCALATION_RUBRIC
-    elif user_id is None and intent in LOGIN_INTENTS:
-        rubric = ANONYMOUS_SUPPORT_RUBRIC
     else:
-        rubric = ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
+        rubric = answer_rubric(intent, user_id)
+    plan_line = f"Plan:\n{format_plan(plan, intent)}\n" if per_step else ""
     human = (
-        f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\nReply: {answer}\n"
+        f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\n{plan_line}Reply: {answer}\n"
         f"Sources: {json.dumps(sources, ensure_ascii=False)}\n"
         f"Evidence: {format_evidence(evidence)}"
     )
@@ -217,7 +278,12 @@ def _answer_input(
             f"Earlier Turns:\n{format_history(history)}\n\n{human}\n"
             f"Handoff Brief: {json.dumps(handoff, ensure_ascii=False)}"
         )
-    return [("system", ANSWER_PROMPT.format(intent=intent, rubric=rubric)), ("human", human)]
+    if per_step:
+        rubrics = "\n".join(f"Step {s['id']} ({s['agent']}): {answer_rubric(s['agent'], user_id)}" for s in plan)
+        system = ANSWER_PLAN_PROMPT.format(rubrics=rubrics)
+    else:
+        system = ANSWER_PROMPT.format(intent=intent, rubric=rubric)
+    return [("system", system), ("human", human)]
 
 
 def _coverage_input(
@@ -230,11 +296,12 @@ def _coverage_input(
 
 
 def judge_prompt_sha256() -> str:
-    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence cap: the eval runner
+    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence caps: the eval runner
     records it so Judge Scores from different Judge prompts are not compared unawares."""
     parts = {
         "route": ROUTE_PROMPT,
         "answer": ANSWER_PROMPT,
+        "answer_plan": ANSWER_PLAN_PROMPT,
         "answer_rubrics": ANSWER_RUBRICS,
         "escalation_rubric": ESCALATION_RUBRIC,
         "anonymous_support_rubric": ANONYMOUS_SUPPORT_RUBRIC,
@@ -243,6 +310,7 @@ def judge_prompt_sha256() -> str:
         "coverage": COVERAGE_PROMPT,
         "date_rule": DATE_RULE,
         "evidence_cap": EVIDENCE_CAP,
+        "evidence_total_cap": EVIDENCE_TOTAL_CAP,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
@@ -276,7 +344,8 @@ def run_judges(
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
     of an escalated Turn: the `answer` Judge then uses the escalation rubric and checks the
     brief against `history` (the earlier Turns). `plan` is the Router's Plan (Steps), scored
-    by the `route` Judge; None means one Step of `intent`. `today` is the date the reply was given
+    by the `route` Judge; None means one Step of `intent`. With 2 or more Steps (and no `handoff`),
+    the `answer` Judge gets the Plan and a rubric per Step, with the Evidence grouped by its `step`. `today` is the date the reply was given
     for (relative dates in it are resolved against it; None: the current date). None of these is logged.
 
     A Judge that fails is logged as an error and left out of the result.

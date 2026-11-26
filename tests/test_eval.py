@@ -862,6 +862,24 @@ def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
     assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
 
 
+class TwoStepEvidenceGraph:
+    """Two Steps of 5000 characters of Evidence each: over 6000 in total, under the per-Step cap."""
+
+    def invoke(self, state):
+        return {"intent": "support", "answer": "Offline; set up Wi-Fi in Settings.", "tokens": 5,
+                "evidence": [{"tool": "get_terminals", "content": "a" * 5000, "step": 1},
+                             {"tool": "search_corpus", "content": "b" * 5000, "step": 2}]}
+
+
+def test_evidence_truncated_follows_the_per_step_cap(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=TwoStepEvidenceGraph(), runs=1)
+
+    record = results["runs"][0]
+    assert record["evidence_chars"] > 10000
+    assert record["evidence_truncated"] is False
+    assert record["evidence"][1]["step"] == 2  # the Step id is kept for `--rejudge`
+
+
 def test_metadata_carries_the_judge_prompt_hash_which_changes_with_a_rubric(tmp_path, monkeypatch):
     import app.judge as judge_module
 
