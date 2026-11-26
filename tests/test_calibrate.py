@@ -263,3 +263,11 @@ def test_cli_sample_refuses_a_results_file_without_evidence(tmp_path, capsys):
     assert main(["sample", str(results_path), "--out", str(set_path)]) == 1
     assert not set_path.exists()
     assert "Evidence" in capsys.readouterr().err
+
+
+def test_judge_pass_uses_the_review_flag_threshold():
+    from app.judge import FLAG_BELOW
+    from scripts.calibrate import judge_outcome
+
+    assert judge_outcome(FLAG_BELOW) == "pass"
+    assert judge_outcome(FLAG_BELOW - 0.01) == "fail"

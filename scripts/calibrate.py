@@ -16,13 +16,14 @@ from collections.abc import Callable, Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
-ROOT = Path(__file__).resolve().parent.parent
+from app.judge import FLAG_BELOW
+from scripts.formatting import ROOT, display, num, pct, rate
+
 CALIBRATION_DIR = ROOT / "evals" / "calibration"
 SET = CALIBRATION_DIR / "set.jsonl"
 LABELS = CALIBRATION_DIR / "labels.jsonl"
 
 PASS, FAIL = "pass", "fail"
-JUDGE_PASS = 0.7  # `answer` Judge Score at or above which the Judge counts as a pass
 
 
 def cohen_kappa(a: Sequence[str], b: Sequence[str]) -> float | None:
@@ -73,11 +74,7 @@ def item_id(record: dict) -> str:
 
 
 def judge_outcome(score: float) -> str:
-    return PASS if score >= JUDGE_PASS else FAIL
-
-
-def _rate(part: int, whole: int) -> float | None:
-    return part / whole if whole else None
+    return PASS if score >= FLAG_BELOW else FAIL
 
 
 def labellers(labels: Sequence[dict]) -> list[str]:
@@ -89,15 +86,11 @@ def labellers(labels: Sequence[dict]) -> list[str]:
 def agreement(results: dict, labels: Sequence[dict], labeller: str | None = None) -> dict:
     """The `answer` Judge vs one labeller's labels (default: the one with most labels).
 
-    Judge pass = answer Judge Score ≥ 0.7. False-pass rate: share of human fails the Judge passed;
+    Judge pass = answer Judge Score ≥ `FLAG_BELOW` (0.7, the Review flag's threshold). False-pass rate: share of human fails the Judge passed;
     false-fail rate: share of human passes the Judge failed. Labels whose id has no judged run
     (failed run, other results file) are listed in `unmatched`.
     """
-    verdicts = {
-        item_id(r): r["verdicts"]["answer"]
-        for r in results.get("runs", [])
-        if r.get("error") is None and "answer" in r.get("verdicts", {})
-    }
+    verdicts = {item_id(r): r["verdicts"]["answer"] for r in _judged(results)}
     labeller = labeller or next(iter(labellers(labels)), None)
     mine = [lab for lab in labels if lab["labeller"] == labeller]
     matched = [(verdicts[lab["id"]], lab) for lab in mine if lab["id"] in verdicts]
@@ -110,12 +103,12 @@ def agreement(results: dict, labels: Sequence[dict], labeller: str | None = None
         "items": len(matched),
         "unmatched": [lab["id"] for lab in mine if lab["id"] not in verdicts],
         "kappa": cohen_kappa(judge, human),
-        "raw_agreement": _rate(sum(j == h for j, h in zip(judge, human, strict=True)), len(matched)),
+        "raw_agreement": rate(sum(j == h for j, h in zip(judge, human, strict=True)), len(matched)),
         "confusion": {
             f"judge_{j}_human_{h}": pairs[(j, h)] for j in (PASS, FAIL) for h in (PASS, FAIL)
         },
-        "false_pass_rate": _rate(pairs[(PASS, FAIL)], human_fail),
-        "false_fail_rate": _rate(pairs[(FAIL, PASS)], human_pass),
+        "false_pass_rate": rate(pairs[(PASS, FAIL)], human_fail),
+        "false_fail_rate": rate(pairs[(FAIL, PASS)], human_pass),
         "spearman": spearman([v["score"] for v, _ in matched], [lab["score"] for _, lab in matched]),
         "disagreements": [
             {
@@ -134,9 +127,14 @@ def agreement(results: dict, labels: Sequence[dict], labeller: str | None = None
     }
 
 
+def _judged(results: dict) -> list[dict]:
+    """Runs with a reply and an `answer` verdict."""
+    return [r for r in results.get("runs", []) if r.get("error") is None and "answer" in r.get("verdicts", {})]
+
+
 def _answered(results: dict) -> list[dict]:
-    """Runs with a reply and an `answer` verdict; refuses records from before they kept Evidence."""
-    runs = [r for r in results.get("runs", []) if r.get("error") is None and "answer" in r.get("verdicts", {})]
+    """`_judged` runs; refuses records from before they kept Evidence."""
+    runs = _judged(results)
     if any("evidence" not in r for r in runs):
         raise ValueError("records lack the stored Evidence (a run from before records kept it): nothing to label against")
     return runs
@@ -246,35 +244,27 @@ def _append_jsonl(path: Path, row: dict) -> None:
 
 # --- Report text ---
 
-def _pct(rate: float | None) -> str:
-    return "n/a" if rate is None else f"{rate:.0%}"
-
-
-def _num(value: float | None) -> str:
-    return "n/a" if value is None else f"{value:.2f}"
-
-
 def format_agreement(stats: dict) -> str:
     """κ, raw agreement, confusion matrix, false-pass/false-fail, Spearman, human-human κ, disagreements."""
     c = stats["confusion"]
     human_fails = c["judge_pass_human_fail"] + c["judge_fail_human_fail"]
     human_passes = c["judge_pass_human_pass"] + c["judge_fail_human_pass"]
     lines = [
-        f"`answer` Judge vs {stats['labeller']}: {stats['items']} items (Judge pass = Score ≥ {JUDGE_PASS})",
-        f"κ {_num(stats['kappa'])}, raw agreement {_pct(stats['raw_agreement'])}",
+        f"`answer` Judge vs {stats['labeller']}: {stats['items']} items (Judge pass = Score ≥ {FLAG_BELOW})",
+        f"κ {num(stats['kappa'])}, raw agreement {pct(stats['raw_agreement'])}",
         "",
         "               human pass  human fail",
         f"  Judge pass   {c['judge_pass_human_pass']:>10}  {c['judge_pass_human_fail']:>10}",
         f"  Judge fail   {c['judge_fail_human_pass']:>10}  {c['judge_fail_human_fail']:>10}",
         "",
-        f"false-pass {_pct(stats['false_pass_rate'])} ({c['judge_pass_human_fail']}/{human_fails} human fails)",
-        f"false-fail {_pct(stats['false_fail_rate'])} ({c['judge_fail_human_pass']}/{human_passes} human passes)",
-        f"Spearman {_num(stats['spearman'])} (Judge Score vs human score)",
+        f"false-pass {pct(stats['false_pass_rate'])} ({c['judge_pass_human_fail']}/{human_fails} human fails)",
+        f"false-fail {pct(stats['false_fail_rate'])} ({c['judge_fail_human_pass']}/{human_passes} human passes)",
+        f"Spearman {num(stats['spearman'])} (Judge Score vs human score)",
     ]
     hh = stats.get("human_human")
     if hh:
         lines.append(
-            f"human-human κ {_num(hh['kappa'])} ({' vs '.join(hh['labellers'])}, {hh['items']} items): the ceiling"
+            f"human-human κ {num(hh['kappa'])} ({' vs '.join(hh['labellers'])}, {hh['items']} items): the ceiling"
         )
     if stats["unmatched"]:
         lines.append(f"labels without a judged run: {', '.join(stats['unmatched'])}")
@@ -357,19 +347,15 @@ def label_items(
 
 # --- CLI ---
 
-def _display(path: Path) -> Path:
-    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Calibrate the `answer` Judge against human labels")
     commands = parser.add_subparsers(dest="command", required=True)
-    sample_cmd = commands.add_parser("sample", help=f"write a stratified calibration set to {_display(SET)}")
+    sample_cmd = commands.add_parser("sample", help=f"write a stratified calibration set to {display(SET)}")
     sample_cmd.add_argument("results", type=Path, metavar="RESULTS_FILE")
     sample_cmd.add_argument("--n", type=int, default=40)
     sample_cmd.add_argument("--seed", type=int, default=0)
     sample_cmd.add_argument("--out", type=Path, default=SET)
-    label_cmd = commands.add_parser("label", help=f"label the set's items, appending to {_display(LABELS)}")
+    label_cmd = commands.add_parser("label", help=f"label the set's items, appending to {display(LABELS)}")
     label_cmd.add_argument("--labeller", required=True)
     label_cmd.add_argument("--set", type=Path, default=SET)
     label_cmd.add_argument("--labels", type=Path, default=LABELS)
@@ -381,7 +367,7 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "label":
         added = label_items(args.set, args.labels, args.labeller)
-        print(f"\n{len(added)} labels added to {_display(args.labels)}")
+        print(f"\n{len(added)} labels added to {display(args.labels)}")
         return 0
     results = json.loads(args.results.read_text(encoding="utf-8"))
     if args.command == "sample":
@@ -391,7 +377,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"{args.results}: {exc}", file=sys.stderr)
             return 1
         write_jsonl(args.out, items)
-        print(f"{len(items)} items written to {_display(args.out)}")
+        print(f"{len(items)} items written to {display(args.out)}")
         return 0
     print(format_agreement(calibration(results, args.labels, args.labeller)))
     return 0

@@ -33,6 +33,7 @@ from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
 from scripts.calibrate import LABELS, calibration, format_agreement
+from scripts.formatting import NA, ROOT, display, num, pct, rate
 from scripts.retrieval import (
     RETRIEVAL_SET,
     format_retrieval,
@@ -41,7 +42,6 @@ from scripts.retrieval import (
 )
 from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios, plan_of, plan_type_of
 
-ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
 BASELINE = ROOT / "evals" / "baseline.json"
 # Metadata that must match the baseline's for deltas to be like-for-like.
@@ -63,10 +63,6 @@ NOT_JUSTIFIED = "not justified"
 Record = dict
 
 
-def _rate(passed: int, total: int) -> float:
-    return passed / total if total else 0
-
-
 def summarize(records: list[Record]) -> dict:
     """Pass rates, Judge Score mean/min per Judge Type, errors and tokens over some runs.
 
@@ -83,8 +79,8 @@ def summarize(records: list[Record]) -> dict:
     return {
         "runs": len(records),
         "errors": sum(r["error"] is not None for r in records),
-        "routing_pass_rate": _rate(sum(r["routing_ok"] for r in records), len(records)),
-        "fact_pass_rate": _rate(sum(with_facts), len(with_facts)) if with_facts else None,
+        "routing_pass_rate": rate(sum(r["routing_ok"] for r in records), len(records), 0),
+        "fact_pass_rate": rate(sum(with_facts), len(with_facts)),
         "judges": {
             judge_type: {"mean": sum(values) / len(values), "min": min(values), "n": len(values)}
             for judge_type, values in scores.items()
@@ -112,8 +108,8 @@ def mixed_stats(records: list[Record]) -> dict:
     judged = _coverage(records)
     mixed = [c for c in judged if len(set(c["intents_needed"])) > 1]
     incomplete = [c for c in mixed if not c["fully_answered"]]
-    mixed_rate = _rate(len(mixed), len(judged))
-    incomplete_rate = _rate(len(incomplete), len(mixed))
+    mixed_rate = rate(len(mixed), len(judged), 0)
+    incomplete_rate = rate(len(incomplete), len(mixed), 0)
     return {
         "judged": len(judged),
         "mixed": len(mixed),
@@ -137,11 +133,11 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
             "intents_needed": needed,
             "judged": len(judged),
             "agreed": agreed,
-            "agreement_rate": _rate(agreed, len(judged)),
+            "agreement_rate": rate(agreed, len(judged), 0),
         }
     judged = sum(s["judged"] for s in scenarios.values())
     agreed = sum(s["agreed"] for s in scenarios.values())
-    return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
+    return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": rate(agreed, judged, 0)}
 
 
 def _plan_shape_ok(record: Record) -> bool:
@@ -161,15 +157,15 @@ def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
         correct = sum(r.get("plan_ok") is True for r in records)
         typed = sum(_plan_shape_ok(r) for r in records)
         scenarios[sid] = {
-            "runs": runs, "correct": correct, "rate": _rate(correct, runs),
-            "typed_correct": typed, "typed_rate": _rate(typed, runs),
+            "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
+            "typed_correct": typed, "typed_rate": rate(typed, runs, 0),
         }
     runs = sum(s["runs"] for s in scenarios.values())
     correct = sum(s["correct"] for s in scenarios.values())
     typed = sum(s["typed_correct"] for s in scenarios.values())
     return {
-        "scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs),
-        "typed_correct": typed, "typed_rate": _rate(typed, runs),
+        "scenarios": scenarios, "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
+        "typed_correct": typed, "typed_rate": rate(typed, runs, 0),
     }
 
 
@@ -187,7 +183,7 @@ def _mean(values: list[float]) -> float | None:
 
 def _fact_rate(records: list[Record]) -> float | None:
     facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
-    return _rate(sum(facts), len(facts)) if facts else None
+    return rate(sum(facts), len(facts))
 
 
 def plan_type_of_record(record: Record) -> str | None:
@@ -254,7 +250,7 @@ def success_checks(results: dict, baseline: dict | None) -> list[dict]:
     mixed = results["mixed"]
     incomplete = mixed["incomplete_rate"] if mixed["mixed"] else None
     single = _single_step_runs(results["runs"])
-    routing = _rate(sum(r["routing_ok"] for r in single), len(single)) if single else None
+    routing = rate(sum(r["routing_ok"] for r in single), len(single))
     facts = base_facts = None
     if baseline is not None:
         base_single = _single_step_runs(baseline.get("runs", []))
@@ -285,7 +281,7 @@ def _scenario_summary(records: list[Record]) -> dict:
         "expected_intent": first["expected_intent"],
         **summarize(records),
         "coverage": {
-            "fully_answered_rate": _rate(sum(c["fully_answered"] for c in coverage), len(coverage)),
+            "fully_answered_rate": rate(sum(c["fully_answered"] for c in coverage), len(coverage), 0),
             "intents_needed": [c["intents_needed"] for c in coverage],
             "missing": [c["missing"] for c in coverage if c["missing"]],
         },
@@ -554,39 +550,31 @@ def _write_results(results: dict, out_dir: Path, now: datetime) -> Path:
 # --- Summary ---
 
 
-def _pct(rate: float | None) -> str:
-    return "-" if rate is None else f"{rate:.0%}"
-
-
 def _summary_row(name: str, stats: dict) -> str:
     judges = "  ".join(
         f"{judge_type} {j['mean']:.2f}/{j['min']:.2f}" for judge_type, j in sorted(stats["judges"].items())
     )
     return (
-        f"{name:<12} runs {stats['runs']:>3}  errors {stats['errors']:>2}  routing {_pct(stats['routing_pass_rate']):>4}"
-        f"  facts {_pct(stats['fact_pass_rate']):>4}  {judges}"
+        f"{name:<12} runs {stats['runs']:>3}  errors {stats['errors']:>2}  routing {pct(stats['routing_pass_rate']):>4}"
+        f"  facts {pct(stats['fact_pass_rate']):>4}  {judges}"
     )
 
 
 def _ms(value: float | None) -> str:
-    return "-" if value is None else f"{value:.0f}ms"
-
-
-def _num(value: float | None, fmt: str) -> str:
-    return "-" if value is None else format(value, fmt)
+    return NA if value is None else f"{value:.0f}ms"
 
 
 def _plan_accuracy_lines(results: dict) -> list[str]:
     accuracy = _plan_accuracy_of(results)
-    lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {_pct(accuracy['rate'])}"
+    lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {pct(accuracy['rate'])}"
              f" (labelled scenarios, agent sets only, threshold ≥{PLAN_ACCURACY_MIN:.0%})",
-             f"  with plan type {accuracy['typed_correct']}/{accuracy['runs']} = {_pct(accuracy['typed_rate'])}"
+             f"  with plan type {accuracy['typed_correct']}/{accuracy['runs']} = {pct(accuracy['typed_rate'])}"
              " (agent sets and parallel/dependent)"]
     for sid, s in accuracy["scenarios"].items():
         message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
         lines.append(
-            f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}"
-            f"  with type {s['typed_correct']}/{s['runs']} = {_pct(s['typed_rate'])}  {message}"
+            f"  {sid} {s['correct']}/{s['runs']} = {pct(s['rate'])}"
+            f"  with type {s['typed_correct']}/{s['runs']} = {pct(s['typed_rate'])}  {message}"
         )
     return lines
 
@@ -601,8 +589,8 @@ def _plan_type_lines(results: dict) -> list[str]:
     for plan_type in _ordered_plan_types(by_type):
         s = by_type[plan_type]
         lines.append(
-            f"{plan_type:<12} runs {s['runs']:>3}  coverage {_num(s['coverage_mean'], '.2f')}"
-            f"  facts {_pct(s['fact_pass_rate']):>4}  tokens {_num(s['tokens_mean'], '.0f')}"
+            f"{plan_type:<12} runs {s['runs']:>3}  coverage {num(s['coverage_mean'], '.2f')}"
+            f"  facts {pct(s['fact_pass_rate']):>4}  tokens {num(s['tokens_mean'], '.0f')}"
             f"  p50 {_ms(s['latency_p50'])}  p90 {_ms(s['latency_p90'])}"
         )
     return lines
@@ -612,8 +600,8 @@ def format_success_checks(checks: list[dict]) -> str:
     mark = {True: "PASS", False: "FAIL", None: "n/a"}
     lines = ["success thresholds"]
     for c in checks:
-        baseline = f" (baseline {_pct(c['baseline'])})" if "baseline" in c else ""
-        lines.append(f"  {mark[c['passed']]:<4} {c['name']:<20} {_pct(c['value']):>4}{baseline}  target {c['target']}")
+        baseline = f" (baseline {pct(c['baseline'])})" if "baseline" in c else ""
+        lines.append(f"  {mark[c['passed']]:<4} {c['name']:<20} {pct(c['value']):>4}{baseline}  target {c['target']}")
     return "\n".join(lines)
 
 
@@ -628,9 +616,9 @@ def format_summary(results: dict) -> str:
         lines.append("missing verdicts: " + ", ".join(f"{t} {n}" for t, n in missing.items()))
     lines += [
         "",
-        f"Mixed questions {mixed['mixed']}/{mixed['judged']} = {_pct(mixed['mixed_rate'])}"
+        f"Mixed questions {mixed['mixed']}/{mixed['judged']} = {pct(mixed['mixed_rate'])}"
         f" (threshold ≥{MIXED_RATE_THRESHOLD:.0%})",
-        f"incomplete      {mixed['incomplete']}/{mixed['mixed']} = {_pct(mixed['incomplete_rate'])}"
+        f"incomplete      {mixed['incomplete']}/{mixed['mixed']} = {pct(mixed['incomplete_rate'])}"
         f" (threshold ≥{INCOMPLETE_RATE_THRESHOLD:.0%})",
         f"multi-intent Router: {mixed['decision']}",
         f"labelled Mixed scenarios: coverage Judge agreed {labelled['agreed']}/{labelled['judged']}",
@@ -676,7 +664,7 @@ def _mixed_rates(mixed: dict) -> dict:
 
 
 def _tokens_per_run(results: dict) -> float:
-    return _rate(results["tokens"]["total"], results["overall"]["runs"])
+    return rate(results["tokens"]["total"], results["overall"]["runs"], 0)
 
 
 PLAN_TYPE_FIELDS = ("coverage_mean", "fact_pass_rate", "tokens_mean", "latency_p50", "latency_p90")
@@ -806,12 +794,8 @@ def report(
     if save_baseline:
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(raw, encoding="utf-8")
-        text += f"\n\nbaseline saved: {_display(baseline_path)}"
+        text += f"\n\nbaseline saved: {display(baseline_path)}"
     return text
-
-
-def _display(path: Path) -> Path:
-    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -821,7 +805,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="In-process eval runner")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
+    modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {display(BASELINE)}")
     modes.add_argument("--retrieval-only", action="store_true", help="only recall@k on the Corpus index (no LLM key)")
     parser.add_argument(
         "--rejudge", type=Path, metavar="RESULTS_FILE",
@@ -829,7 +813,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--labels", type=Path, nargs="?", const=LABELS, metavar="LABELS_FILE",
-        help=f"add the answer Judge's agreement with human labels (default {_display(LABELS)})",
+        help=f"add the answer Judge's agreement with human labels (default {display(LABELS)})",
     )
     args = parser.parse_args(argv)
     if args.rejudge and args.retrieval_only:
@@ -848,14 +832,14 @@ def main(argv: list[str] | None = None) -> int:
             judge_model_name=settings.judge_model,
         )
         print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
-        print(f"\nresults: {_display(path)}")
+        print(f"\nresults: {display(path)}")
         return 0
 
     index = load_default_index()
     if args.retrieval_only:
         path = run_retrieval(index)
         print(format_retrieval(json.loads(path.read_text(encoding="utf-8"))["retrieval"]))
-        print(f"\nresults: {_display(path)}")
+        print(f"\nresults: {display(path)}")
         return 0
 
     logging.getLogger("app.events").setLevel(logging.ERROR)  # Judge lines: the results file has them
@@ -870,7 +854,7 @@ def main(argv: list[str] | None = None) -> int:
         index=index,
     )
     print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
-    print(f"\nresults: {_display(path)}")
+    print(f"\nresults: {display(path)}")
     return 0
 
 
