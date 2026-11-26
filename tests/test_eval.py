@@ -533,6 +533,37 @@ def test_save_baseline_copies_the_results_file(tmp_path):
     assert "baseline saved" in text
 
 
+def test_report_with_labels_adds_a_calibration_block(tmp_path):
+    path, _ = run_eval_with(tmp_path)
+    runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text(
+        "".join(
+            json.dumps({"id": f"{r['scenario']}.{r['run']}", "labeller": "ana", "grounded": "pass", "score": 1,
+                        "unsupported_claims": [], "note": ""}) + "\n"
+            for r in runs
+            if r["error"] is None
+        ),
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "baseline.json"
+
+    text = report(path, baseline_path=baseline, labels_path=labels, save_baseline=True)
+
+    assert "calibration" in text and "raw agreement" in text
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["calibration"]["labeller"] == "ana"
+    assert saved["calibration"]["items"] == sum(r["error"] is None for r in runs)
+    assert json.loads(baseline.read_text(encoding="utf-8"))["calibration"] == saved["calibration"]
+
+
+def test_report_without_labels_has_no_calibration_block(tmp_path):
+    path, _ = run_eval_with(tmp_path)
+    text = report(path, baseline_path=tmp_path / "baseline.json")
+    assert "calibration" not in text
+    assert "calibration" not in json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, monkeypatch):
     import scripts.eval as eval_module
 
