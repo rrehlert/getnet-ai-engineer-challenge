@@ -160,3 +160,16 @@ def test_an_escalated_support_step_has_no_facts_to_drop():
     update = make_synthesizer(FakeChatModel(reply="Wi-Fi: Menu > Wi-Fi."))(ESCALATED)
 
     assert update["synth_dropped_facts"] == 0
+
+
+def test_the_prompt_keeps_differing_values_hedges_and_procedure_steps_as_the_answers_give_them():
+    # Grounding rules (ticket 08); a scripted fake can't judge quality: this checks the rules reach the model.
+    model = FakeChatModel()
+
+    make_synthesizer(model)(STATE)
+
+    text = model.seen[0][0].text
+    assert "values that differ" in text and "keep them all with their sources" in text
+    assert "keep each menu path as the part that gave it" in text
+    assert "don't turn it into a yes or no" in text
+    assert "a comparison" in text and "one side" in text
