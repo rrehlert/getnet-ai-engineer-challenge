@@ -561,6 +561,7 @@ EVAL_RUNS=1 uv run python -m scripts.eval        # cheaper: one run per scenario
 uv run python -m scripts.eval --save-baseline    # also copy this run over evals/baseline.json
 uv run python -m scripts.eval --retrieval-only   # only recall@4 against the index; no LLM key, no cost
 uv run python -m scripts.eval --rejudge evals/results/<file>.json   # re-score stored replies with the current Judges
+uv run python -m scripts.eval --rejudge evals/results/<file>.json --labels   # ... and score the new Judge on the human labels
 ```
 
 **What a run does.** Every scenario of [`evals/scenarios.json`](evals/scenarios.json) is run `EVAL_RUNS` times (default 3). Scenarios with a user id pass it straight into graph state (no HTTP); anonymous ones (`"user_id": null`) pass `None`, as `/chat` does without a token, and all three Judges are told the visitor is not logged in (the `answer` Judge rates an anonymous `support` reply on asking to log in, not on account Evidence). After each run, the three Judges run synchronously on `JUDGE_MODEL` with the Evidence, and their verdicts are kept.
@@ -578,6 +579,19 @@ uv run python -m scripts.eval --rejudge evals/results/<file>.json   # re-score s
 **Output.** Each run writes `evals/results/<UTC timestamp>.json` (gitignored) with metadata (commit, dirty tree, date, reply model, Judge model, Judge prompt hash, run count, dataset hashes), the sections above and every run record. A run record keeps the Judges' inputs: the Merchant, Sources, the full Evidence (uncapped), the Handoff Brief, the date the graph used, and `evidence_chars` / `evidence_truncated` (Evidence length before the `answer` Judge's 6000-character cap). It prints a summary and the deltas against the committed baseline [`evals/baseline.json`](evals/baseline.json): rates in percentage points, Judge Score means, Mixed/incomplete rates, tokens per run. A warning is printed when the reply model, Judge model, Judge prompt hash (sha256 of the Judge system prompts, rubrics and Evidence cap) or scenario dataset hash differ from the baseline's, since the deltas are then not like-for-like.
 
 **Re-judge.** `--rejudge <results file>` measures a Judge change on fixed replies: it loads the run records, runs the three Judges on `JUDGE_MODEL` with each record's stored inputs (no graph, no reply calls; failed runs stay unjudged), recomputes the aggregates and writes a new results file whose metadata has `rejudged_from` and the current Judge prompt hash (reply model, dataset hash and recall@4 are carried over). Results files from before records kept Evidence are refused. `--save-baseline` works with it too.
+
+**Calibration (`answer` Judge vs human labels).** [`scripts/calibrate.py`](scripts/calibrate.py) measures whether the `answer` Judge agrees with a human on grounding, so a Judge change that raises the score can be told apart from a more lenient Judge:
+
+```bash
+uv run python -m scripts.calibrate sample evals/results/<file>.json --n 40   # write evals/calibration/set.jsonl
+uv run python -m scripts.calibrate label --labeller <name>                   # prompt per item, append to evals/calibration/labels.jsonl
+uv run python -m scripts.calibrate report evals/results/<file>.json [labels.jsonl] [--labeller <name>]
+```
+
+- **Sample:** about 40 answered runs, shuffled, holding every plan type, every `answer` rubric (knowledge, support, unsupported, escalated, anonymous) and both Judge outcomes, including a 0.0 whose facts pass; then round-robin over those cells, one run per scenario where possible (`--seed` for a different draw). Each item is `id` (`<scenario>.<run>`, kept by `--rejudge`), Message, reply, Evidence, Sources and `today`, with **no Judge Score or reason**. A results file from before records kept Evidence is refused, so the first set needs a fresh run.
+- **Label:** one JSON line per item: `id`, `labeller`, `grounded` (`pass` when every claim is supported by the Evidence or is a plain "not found"; completeness doesn't count), `score` (0, 0.25, 0.5, 0.75 or 1), `unsupported_claims` (list), `note`. The helper shows the item and asks for each field; it skips items the labeller already did, so it can be stopped and resumed.
+- **Report:** joins the results file's `answer` verdicts with one labeller's labels (default: the one with most) and prints Cohen's κ on pass/fail (Judge pass = Score ≥ 0.7), raw agreement, the confusion matrix, the **false-pass rate** (share of human fails the Judge passed), the **false-fail rate** (share of human passes it failed), Spearman on the graded scores and every disagreement with the Judge's reason and the human note. With two labellers it also prints their κ on the shared items, the ceiling the Judge can reach. κ is `n/a` when both sides use one label only.
+- `--labels [FILE]` (default `evals/calibration/labels.jsonl`) on the eval runner adds the same numbers to the summary and keeps them as the results file's `calibration` block. The labels are joined by `<scenario>.<run>`, so `calibrate report` on the sampled run scores the old Judge and `--rejudge <that file> --labels` scores the new Judge on the same labels.
 
 **Privacy.** Unlike the logs, the results file (and so the committed baseline) holds raw Messages, replies and Evidence (tool output, including account data), unredacted. That is fine while the eval only uses the fixture Merchants in `data/merchants.json`. With real Merchant data, commit only the aggregates and keep the run records in a gitignored file.
 
@@ -700,11 +714,13 @@ It uses no secrets: the app starts and builds its index without an LLM key, and 
 │   ├── fetch_corpus.py     # ingestion: fetch + extract Getnet pages into corpus/
 │   ├── scenarios.py        # end-to-end scenario runner against a running API
 │   ├── eval.py             # in-process eval runner: repeated runs, Judges, aggregates, baseline deltas
+│   ├── calibrate.py        # answer Judge vs human labels: sample, label, κ report
 │   └── retrieval.py        # recall@4 of the Corpus search
 ├── evals/
 │   ├── scenarios.json      # shared scenario dataset (smoke script + eval runner)
 │   ├── retrieval.json      # labelled Knowledge questions for recall@4
 │   ├── baseline.json       # committed baseline results
+│   ├── calibration/        # calibration set + human labels (JSONL)
 │   └── results/            # per-run results (gitignored)
 ├── tests/                  # pytest suite (+ fixtures/ with saved HTML)
 ├── docs/
