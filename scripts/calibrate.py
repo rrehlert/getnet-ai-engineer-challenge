@@ -6,10 +6,20 @@ Usage:
   uv run python -m scripts.calibrate report RESULTS_FILE [LABELS_FILE] [--labeller NAME]
 """
 
+import argparse
+import json
 import math
 import random
+import sys
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Callable, Iterable, Sequence
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parent.parent
+CALIBRATION_DIR = ROOT / "evals" / "calibration"
+SET = CALIBRATION_DIR / "set.jsonl"
+LABELS = CALIBRATION_DIR / "labels.jsonl"
 
 PASS, FAIL = "pass", "fail"
 JUDGE_PASS = 0.7  # `answer` Judge Score at or above which the Judge counts as a pass
@@ -213,3 +223,179 @@ def human_human(labels: Sequence[dict]) -> dict | None:
         "items": len(shared),
         "kappa": cohen_kappa([by_first[i] for i in shared], [by_second[i] for i in shared]),
     }
+
+
+# --- Files ---
+
+def read_jsonl(path: Path) -> list[dict]:
+    if not Path(path).exists():
+        return []
+    return [json.loads(line) for line in Path(path).read_text(encoding="utf-8").splitlines() if line.strip()]
+
+
+def write_jsonl(path: Path, rows: Iterable[dict]) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    Path(path).write_text("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows), encoding="utf-8")
+
+
+def _append_jsonl(path: Path, row: dict) -> None:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with Path(path).open("a", encoding="utf-8") as f:
+        f.write(json.dumps(row, ensure_ascii=False) + "\n")
+
+
+# --- Report text ---
+
+def _pct(rate: float | None) -> str:
+    return "n/a" if rate is None else f"{rate:.0%}"
+
+
+def _num(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.2f}"
+
+
+def format_agreement(stats: dict) -> str:
+    """κ, raw agreement, confusion matrix, false-pass/false-fail, Spearman, human-human κ, disagreements."""
+    c = stats["confusion"]
+    human_fails = c["judge_pass_human_fail"] + c["judge_fail_human_fail"]
+    human_passes = c["judge_pass_human_pass"] + c["judge_fail_human_pass"]
+    lines = [
+        f"`answer` Judge vs {stats['labeller']}: {stats['items']} items (Judge pass = Score ≥ {JUDGE_PASS})",
+        f"κ {_num(stats['kappa'])}, raw agreement {_pct(stats['raw_agreement'])}",
+        "",
+        "               human pass  human fail",
+        f"  Judge pass   {c['judge_pass_human_pass']:>10}  {c['judge_pass_human_fail']:>10}",
+        f"  Judge fail   {c['judge_fail_human_pass']:>10}  {c['judge_fail_human_fail']:>10}",
+        "",
+        f"false-pass {_pct(stats['false_pass_rate'])} ({c['judge_pass_human_fail']}/{human_fails} human fails)",
+        f"false-fail {_pct(stats['false_fail_rate'])} ({c['judge_fail_human_pass']}/{human_passes} human passes)",
+        f"Spearman {_num(stats['spearman'])} (Judge Score vs human score)",
+    ]
+    hh = stats.get("human_human")
+    if hh:
+        lines.append(
+            f"human-human κ {_num(hh['kappa'])} ({' vs '.join(hh['labellers'])}, {hh['items']} items): the ceiling"
+        )
+    if stats["unmatched"]:
+        lines.append(f"labels without a judged run: {', '.join(stats['unmatched'])}")
+    if stats["disagreements"]:
+        lines += ["", "disagreements"]
+        for d in stats["disagreements"]:
+            lines.append(f"  {d['id']}: Judge {d['judge_score']:.2f}, human {d['human_grounded']} {d['human_score']}")
+            lines.append(f"    Judge: {d['judge_reason']}")
+            claims = f" [unsupported: {'; '.join(d['unsupported_claims'])}]" if d["unsupported_claims"] else ""
+            lines.append(f"    human: {d['human_note']}{claims}")
+    return "\n".join(lines)
+
+
+def calibration(results: dict, labels_path: Path = LABELS, labeller: str | None = None) -> dict:
+    """The agreement stats of a results file's verdicts against a labels file."""
+    return agreement(results, read_jsonl(labels_path), labeller)
+
+
+# --- Label helper ---
+
+SCORES = (0.0, 0.25, 0.5, 0.75, 1.0)
+
+
+def _show_item(item: dict) -> str:
+    evidence = "\n".join(f"  [{e.get('tool', '?')}] {e.get('content', '')}" for e in item["evidence"]) or "  (none)"
+    sources = "\n".join(f"  {s}" for s in item["sources"]) or "  (none)"
+    return (
+        f"\n=== {item['id']} (today {item['today']}) ===\n"
+        f"Message: {item['message']}\n\nReply:\n{item['reply']}\n\nSources:\n{sources}\n\nEvidence:\n{evidence}\n"
+    )
+
+
+def _ask_until(ask: Callable[[str], str], prompt: str, parse: Callable[[str], Any]) -> Any:
+    while True:
+        value = parse(ask(prompt).strip())
+        if value is not None:
+            return value
+
+
+def _grounded(text: str) -> str | None:
+    return {"p": PASS, PASS: PASS, "f": FAIL, FAIL: FAIL}.get(text.lower())
+
+
+def _score(text: str) -> float | None:
+    try:
+        value = float(text)
+    except ValueError:
+        return None
+    return value if value in SCORES else None
+
+
+def label_items(
+    set_path: Path = SET,
+    labels_path: Path = LABELS,
+    labeller: str = "",
+    *,
+    ask: Callable[[str], str] = input,
+    show: Callable[[str], None] = print,
+) -> list[dict]:
+    """Prompt for each item of the set this labeller has not labelled yet; append each label as it is given."""
+    done = {lab["id"] for lab in read_jsonl(labels_path) if lab["labeller"] == labeller}
+    added = []
+    for item in read_jsonl(set_path):
+        if item["id"] in done:
+            continue
+        show(_show_item(item))
+        row = {
+            "id": item["id"],
+            "labeller": labeller,
+            "grounded": _ask_until(ask, "grounded? [p]ass / [f]ail: ", _grounded),
+            "score": _ask_until(ask, "score (0, 0.25, 0.5, 0.75, 1): ", _score),
+            "unsupported_claims": [c.strip() for c in ask("unsupported claims (';'-separated, empty: none): ").split(";")
+                                   if c.strip()],
+            "note": ask("note: ").strip(),
+        }
+        _append_jsonl(labels_path, row)
+        added.append(row)
+    return added
+
+
+# --- CLI ---
+
+def _display(path: Path) -> Path:
+    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Calibrate the `answer` Judge against human labels")
+    commands = parser.add_subparsers(dest="command", required=True)
+    sample_cmd = commands.add_parser("sample", help=f"write a stratified calibration set to {_display(SET)}")
+    sample_cmd.add_argument("results", type=Path, metavar="RESULTS_FILE")
+    sample_cmd.add_argument("--n", type=int, default=40)
+    sample_cmd.add_argument("--seed", type=int, default=0)
+    sample_cmd.add_argument("--out", type=Path, default=SET)
+    label_cmd = commands.add_parser("label", help=f"label the set's items, appending to {_display(LABELS)}")
+    label_cmd.add_argument("--labeller", required=True)
+    label_cmd.add_argument("--set", type=Path, default=SET)
+    label_cmd.add_argument("--labels", type=Path, default=LABELS)
+    report_cmd = commands.add_parser("report", help="agreement of a results file's `answer` Judge with the labels")
+    report_cmd.add_argument("results", type=Path, metavar="RESULTS_FILE")
+    report_cmd.add_argument("labels", type=Path, nargs="?", default=LABELS, metavar="LABELS_FILE")
+    report_cmd.add_argument("--labeller", help="whose labels to score the Judge on (default: most labels)")
+    args = parser.parse_args(argv)
+
+    if args.command == "label":
+        added = label_items(args.set, args.labels, args.labeller)
+        print(f"\n{len(added)} labels added to {_display(args.labels)}")
+        return 0
+    results = json.loads(args.results.read_text(encoding="utf-8"))
+    if args.command == "sample":
+        try:
+            items = sample(results, n=args.n, seed=args.seed)
+        except ValueError as exc:
+            print(f"{args.results}: {exc}", file=sys.stderr)
+            return 1
+        write_jsonl(args.out, items)
+        print(f"{len(items)} items written to {_display(args.out)}")
+        return 0
+    print(format_agreement(calibration(results, args.labels, args.labeller)))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

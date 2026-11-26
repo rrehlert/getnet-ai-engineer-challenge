@@ -1,6 +1,17 @@
+import json
+
 import pytest
 
-from scripts.calibrate import agreement, cohen_kappa, sample
+from scripts.calibrate import (
+    agreement,
+    cohen_kappa,
+    format_agreement,
+    label_items,
+    main,
+    read_jsonl,
+    sample,
+    write_jsonl,
+)
 
 
 def test_kappa_is_one_on_perfect_agreement():
@@ -191,3 +202,64 @@ def test_sample_refuses_records_without_evidence():
     old = {"runs": [run("a", answer_score=1.0)]}  # from before records kept Evidence
     with pytest.raises(ValueError, match="Evidence"):
         sample(old, n=40)
+
+
+def test_format_agreement_prints_kappa_rates_matrix_and_disagreements():
+    results = {"runs": [run("a", answer_score=1.0), run("c", answer_score=0.75, reason="all claims supported")]}
+    labels = [label("a.1", "pass", 1), label("c.1", "fail", 0.25, claims=["fee is R$ 10"], note="fee not in Evidence")]
+    text = format_agreement(agreement(results, labels))
+    assert "κ 0.00" in text
+    assert "raw agreement 50%" in text
+    assert "false-pass 100% (1/1 human fails)" in text
+    assert "false-fail 0% (0/1 human passes)" in text
+    assert "c.1" in text and "all claims supported" in text and "fee not in Evidence" in text
+    assert "fee is R$ 10" in text
+
+
+def test_format_agreement_shows_undefined_values():
+    results = {"runs": [run("a", answer_score=1.0)]}
+    text = format_agreement(agreement(results, [label("a.1", "pass", 1)]))
+    assert "κ n/a" in text
+    assert "Spearman n/a" in text
+
+
+def test_label_helper_prompts_each_unlabelled_item_and_appends_jsonl(tmp_path):
+    set_path, labels_path = tmp_path / "set.jsonl", tmp_path / "labels.jsonl"
+    write_jsonl(set_path, sample(pool(), n=3))
+    ids = [item["id"] for item in read_jsonl(set_path)]
+    write_jsonl(labels_path, [label(ids[0], "pass", 1, labeller="ana")])  # already labelled by ana
+    answers = iter([
+        "f", "0.25", "fee is R$ 10; settles tomorrow", "fee not in Evidence",  # item 2
+        "x", "p", "0.3", "1", "", "",  # item 3: bad inputs are asked again
+    ])
+    shown = []
+    added = label_items(set_path, labels_path, "ana", ask=lambda prompt: next(answers), show=shown.append)
+    assert [lab["id"] for lab in added] == ids[1:]
+    assert added[0] == {
+        "id": ids[1], "labeller": "ana", "grounded": "fail", "score": 0.25,
+        "unsupported_claims": ["fee is R$ 10", "settles tomorrow"], "note": "fee not in Evidence",
+    }
+    assert added[1]["grounded"] == "pass" and added[1]["score"] == 1.0 and added[1]["unsupported_claims"] == []
+    assert len(read_jsonl(labels_path)) == 3
+    assert not any("score" in line.lower() and "judge" in line.lower() for line in shown)
+
+
+def test_cli_sample_and_report(tmp_path, capsys):
+    results_path = tmp_path / "results.json"
+    results_path.write_text(json.dumps(pool()), encoding="utf-8")
+    set_path, labels_path = tmp_path / "set.jsonl", tmp_path / "labels.jsonl"
+    assert main(["sample", str(results_path), "--n", "5", "--out", str(set_path)]) == 0
+    items = read_jsonl(set_path)
+    assert len(items) == 5
+    write_jsonl(labels_path, [label(item["id"], "pass", 1) for item in items])
+    assert main(["report", str(results_path), str(labels_path)]) == 0
+    assert "raw agreement" in capsys.readouterr().out
+
+
+def test_cli_sample_refuses_a_results_file_without_evidence(tmp_path, capsys):
+    results_path = tmp_path / "old.json"
+    results_path.write_text(json.dumps({"runs": [run("a", answer_score=1.0)]}), encoding="utf-8")
+    set_path = tmp_path / "set.jsonl"
+    assert main(["sample", str(results_path), "--out", str(set_path)]) == 1
+    assert not set_path.exists()
+    assert "Evidence" in capsys.readouterr().err
