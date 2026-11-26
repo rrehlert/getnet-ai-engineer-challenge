@@ -140,7 +140,7 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
     return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": rate(agreed, judged, 0)}
 
 
-def _plan_shape_ok(record: Record) -> bool:
+def _plan_type_ok(record: Record) -> bool:
     """Right agent set and, when the scenario labels one, the right plan type (`parallel`/`dependent`)."""
     expected = record.get("expected_plan_type")  # absent in records from before the label: the set decides
     return record.get("plan_ok") is True and (expected is None or record.get("plan_type") == expected)
@@ -148,24 +148,24 @@ def _plan_shape_ok(record: Record) -> bool:
 
 def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
     """Labelled scenarios only (a failed run is wrong), two ways: `correct`/`rate` = the set of Plan agents ==
-    `intents_needed` (the original metric, kept comparable); `typed_correct`/`typed_rate` = that and the plan type."""
+    `intents_needed` (the original metric, kept comparable); `plan_type_correct`/`plan_type_rate` = that and the plan type."""
     scenarios = {}
     for sid, records in by_scenario.items():
         if not records[0]["intents_needed"]:
             continue
         runs = len(records)
         correct = sum(r.get("plan_ok") is True for r in records)
-        typed = sum(_plan_shape_ok(r) for r in records)
+        plan_type_ok = sum(_plan_type_ok(r) for r in records)
         scenarios[sid] = {
             "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
-            "typed_correct": typed, "typed_rate": rate(typed, runs, 0),
+            "plan_type_correct": plan_type_ok, "plan_type_rate": rate(plan_type_ok, runs, 0),
         }
     runs = sum(s["runs"] for s in scenarios.values())
     correct = sum(s["correct"] for s in scenarios.values())
-    typed = sum(s["typed_correct"] for s in scenarios.values())
+    plan_type_ok = sum(s["plan_type_correct"] for s in scenarios.values())
     return {
         "scenarios": scenarios, "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
-        "typed_correct": typed, "typed_rate": rate(typed, runs, 0),
+        "plan_type_correct": plan_type_ok, "plan_type_rate": rate(plan_type_ok, runs, 0),
     }
 
 
@@ -229,8 +229,9 @@ def _single_step_runs(records: list[Record]) -> list[Record]:
 
 def _plan_accuracy_of(results: dict) -> dict:
     """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)
-    or before the plan type check (no `typed_correct`: equals sets only)."""
-    if "typed_correct" in results.get("plan_accuracy", {}):
+    or before the plan type check (no `plan_type_correct`, or its older name `typed_correct`: recomputed,
+    with plan type equal to sets only where records lack the label)."""
+    if "plan_type_correct" in results.get("plan_accuracy", {}):
         return results["plan_accuracy"]
     by_scenario: dict[str, list[Record]] = defaultdict(list)
     for r in results.get("runs", []):
@@ -579,13 +580,13 @@ def _plan_accuracy_lines(results: dict) -> list[str]:
     accuracy = _plan_accuracy_of(results)
     lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {pct(accuracy['rate'])}"
              f" (labelled scenarios, agent sets only, threshold ≥{PLAN_ACCURACY_MIN:.0%})",
-             f"  with plan type {accuracy['typed_correct']}/{accuracy['runs']} = {pct(accuracy['typed_rate'])}"
+             f"  with plan type {accuracy['plan_type_correct']}/{accuracy['runs']} = {pct(accuracy['plan_type_rate'])}"
              " (agent sets and parallel/dependent)"]
     for sid, s in accuracy["scenarios"].items():
         message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
         lines.append(
             f"  {sid} {s['correct']}/{s['runs']} = {pct(s['rate'])}"
-            f"  with type {s['typed_correct']}/{s['runs']} = {pct(s['typed_rate'])}  {message}"
+            f"  with type {s['plan_type_correct']}/{s['runs']} = {pct(s['plan_type_rate'])}  {message}"
         )
     return lines
 

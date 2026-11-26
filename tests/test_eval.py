@@ -627,7 +627,7 @@ def test_runner_records_plan_plan_type_and_replanned(tmp_path):
     assert single["plan_type"] == "single" and single["replanned"] is False
     assert single["plan_ok"] is None
     assert mixed["expected_plan_type"] == "dependent" and single["expected_plan_type"] is None
-    assert results["plan_accuracy"]["typed_correct"] == 1
+    assert results["plan_accuracy"]["plan_type_correct"] == 1
 
 
 def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
@@ -684,9 +684,9 @@ def test_plan_accuracy_with_plan_type_needs_the_agent_set_and_the_labelled_shape
     accuracy = aggregate(records)["plan_accuracy"]
 
     assert (accuracy["correct"], accuracy["rate"]) == (4, 0.8)  # sets only, as before
-    assert (accuracy["typed_correct"], accuracy["typed_rate"]) == (3, 0.6)  # sets + plan type
-    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["typed_correct"] == 1
-    assert accuracy["scenarios"]["15"]["typed_correct"] == 1  # no label: the set alone decides
+    assert (accuracy["plan_type_correct"], accuracy["plan_type_rate"]) == (3, 0.6)  # sets + plan type
+    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["plan_type_correct"] == 1
+    assert accuracy["scenarios"]["15"]["plan_type_correct"] == 1  # no label: the set alone decides
 
 
 def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_sets_only():
@@ -695,7 +695,19 @@ def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_s
 
     accuracy = aggregate([old])["plan_accuracy"]
 
-    assert accuracy["typed_correct"] == accuracy["correct"] == 1
+    assert accuracy["plan_type_correct"] == accuracy["correct"] == 1
+
+
+def test_a_results_file_with_the_older_typed_correct_key_still_reads():
+    rec = record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent",
+                 expected_plan_type="parallel")
+    results = results_of([rec])
+    results["plan_accuracy"] = {"runs": 1, "correct": 1, "rate": 1.0, "typed_correct": 0, "typed_rate": 0.0,
+                                "scenarios": {}}
+
+    text = format_summary(results)
+
+    assert "with plan type 0/1 = 0%" in text  # recomputed from the runs
 
 
 def test_breakdown_by_plan_type():
