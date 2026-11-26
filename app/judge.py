@@ -13,7 +13,7 @@ from datetime import date
 from langchain_core.language_models import BaseChatModel
 from pydantic import BaseModel, Field, model_validator
 
-from app.graph import LOGIN_INTENTS, Evidence, Intent, single_step_plan
+from app.graph import LOGIN_INTENTS, Evidence, Intent, is_multi_step, single_step_plan
 from app.observability import LogPrivacy, emit
 from app.router import INTENT_POLICY
 
@@ -116,13 +116,25 @@ ANONYMOUS_COVERAGE_RULE = (
 # Today is in the Judge input: without it the Judge fails correct "yesterday" dates as invented.
 DATE_RULE = "\nRelative dates (today, yesterday) are resolved against Today."
 
-ANSWER_PROMPT = (
-    """You judge a reply from Getnet merchant support.
+ANSWER_BASE = """You judge a reply from Getnet merchant support.
 Evidence is the tool output the Agent actually saw while answering. A claim that the
 Evidence does not support counts against the reply, however plausible it sounds.
 Rate only correctness and grounding of what the reply says. Missing parts are scored by a
 separate coverage Judge; do not lower the score for omissions.
-Rubric for Intent '{intent}': {rubric} Score 0-1."""
+"""
+
+ANSWER_PROMPT = ANSWER_BASE + "Rubric for Intent '{intent}': {rubric} Score 0-1." + DATE_RULE + NO_PERSONAL_DATA
+
+# A multi-step Plan (ADR 0007): each Step's specialist answered part of the Message with its own
+# tools, so each part is held to that Step's rubric and Evidence, not the primary Intent's.
+ANSWER_PLAN_PROMPT = (
+    ANSWER_BASE
+    + """The reply answers a Plan of several Steps (listed in the input); the Evidence is grouped by
+the Step whose Agent saw it. Judge each part of the reply by the rubric of the Step it answers,
+against the Evidence of every Step.
+Rubric per Step:
+{rubrics}
+Score 0-1."""
     + DATE_RULE
     + NO_PERSONAL_DATA
 )
@@ -227,6 +239,14 @@ def format_history(history: Sequence[dict]) -> str:
     return "\n".join(f"{t['role']}: {t['content']}" for t in history) or "(none)"
 
 
+def answer_rubric(intent: Intent, user_id: str | None) -> str:
+    """The `answer` rubric for one Intent (a Step's agent); the login rubric for an anonymous
+    visitor's `support` / `human`."""
+    if user_id is None and intent in LOGIN_INTENTS:
+        return ANONYMOUS_SUPPORT_RUBRIC
+    return ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
+
+
 def _answer_input(
     message: str,
     intent: Intent,
@@ -237,16 +257,18 @@ def _answer_input(
     handoff: dict | None = None,
     history: Sequence[dict] = (),
     today: date | None = None,
+    plan: Sequence[dict] | None = None,
     **_,
 ) -> list[tuple[str, str]]:
+    # An escalated Turn is judged on its Handoff Brief, multi-step or not.
+    per_step = handoff is None and is_multi_step(plan)
     if handoff is not None:
         rubric = ESCALATION_RUBRIC
-    elif user_id is None and intent in LOGIN_INTENTS:
-        rubric = ANONYMOUS_SUPPORT_RUBRIC
     else:
-        rubric = ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
+        rubric = answer_rubric(intent, user_id)
+    plan_line = f"Plan:\n{format_plan(plan, intent)}\n" if per_step else ""
     human = (
-        f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\nReply: {answer}\n"
+        f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\n{plan_line}Reply: {answer}\n"
         f"Sources: {json.dumps(sources, ensure_ascii=False)}\n"
         f"Evidence: {format_evidence(evidence)}"
     )
@@ -256,7 +278,12 @@ def _answer_input(
             f"Earlier Turns:\n{format_history(history)}\n\n{human}\n"
             f"Handoff Brief: {json.dumps(handoff, ensure_ascii=False)}"
         )
-    return [("system", ANSWER_PROMPT.format(intent=intent, rubric=rubric)), ("human", human)]
+    if per_step:
+        rubrics = "\n".join(f"Step {s['id']} ({s['agent']}): {answer_rubric(s['agent'], user_id)}" for s in plan)
+        system = ANSWER_PLAN_PROMPT.format(rubrics=rubrics)
+    else:
+        system = ANSWER_PROMPT.format(intent=intent, rubric=rubric)
+    return [("system", system), ("human", human)]
 
 
 def _coverage_input(
@@ -274,6 +301,7 @@ def judge_prompt_sha256() -> str:
     parts = {
         "route": ROUTE_PROMPT,
         "answer": ANSWER_PROMPT,
+        "answer_plan": ANSWER_PLAN_PROMPT,
         "answer_rubrics": ANSWER_RUBRICS,
         "escalation_rubric": ESCALATION_RUBRIC,
         "anonymous_support_rubric": ANONYMOUS_SUPPORT_RUBRIC,
@@ -316,7 +344,8 @@ def run_judges(
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
     of an escalated Turn: the `answer` Judge then uses the escalation rubric and checks the
     brief against `history` (the earlier Turns). `plan` is the Router's Plan (Steps), scored
-    by the `route` Judge; None means one Step of `intent`. `today` is the date the reply was given
+    by the `route` Judge; None means one Step of `intent`. With 2 or more Steps (and no `handoff`),
+    the `answer` Judge gets the Plan and a rubric per Step, with the Evidence grouped by its `step`. `today` is the date the reply was given
     for (relative dates in it are resolved against it; None: the current date). None of these is logged.
 
     A Judge that fails is logged as an error and left out of the result.

@@ -191,6 +191,61 @@ def test_total_cap_cuts_all_the_evidence_at_18000_characters_with_the_marker():
     assert evidence_truncated(evidence) is True
 
 
+PLAN = [
+    {"id": 1, "agent": "support", "sub_question": "Por que o Caixa 1 está offline?", "depends_on": []},
+    {"id": 2, "agent": "knowledge", "sub_question": "Como configuro o Wi-Fi?", "depends_on": []},
+]
+PLAN_EVIDENCE = [
+    {"tool": "get_terminals", "content": "Caixa 1 offline desde ontem", "step": 1},
+    {"tool": "search_corpus", "content": "Wi-Fi: Menu > Configurações > Rede", "step": 2},
+]
+
+
+def answer_input(model):
+    _route, answer, _cov = model.seen
+    return answer[0].content, answer[-1].content
+
+
+def test_multi_step_answer_judge_gets_the_plan_a_rubric_per_step_and_evidence_by_step():
+    from app.judge import ANSWER_RUBRICS
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN, evidence=PLAN_EVIDENCE, today=TODAY)
+    system, human = answer_input(model)
+
+    assert "Step 1 (support): " + ANSWER_RUBRICS["support"] in system
+    assert "Step 2 (knowledge): " + ANSWER_RUBRICS["knowledge"] in system
+    assert "Rubric for Intent" not in system
+    assert "Plan:" in human and "Por que o Caixa 1 está offline?" in human and "Como configuro o Wi-Fi?" in human
+    step1, step2 = human.split("Evidence: ")[1].split("Step 2:")
+    assert step1.startswith("Step 1:") and "get_terminals" in step1 and "search_corpus" not in step1
+    assert "search_corpus" in step2
+
+
+def test_anonymous_multi_step_login_step_gets_the_login_rubric():
+    from app.judge import ANONYMOUS_SUPPORT_RUBRIC, ANSWER_RUBRICS
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN, evidence=PLAN_EVIDENCE[1:], user_id=None)
+    system, _ = answer_input(model)
+
+    assert "Step 1 (support): " + ANONYMOUS_SUPPORT_RUBRIC in system
+    assert "Step 2 (knowledge): " + ANSWER_RUBRICS["knowledge"] in system
+
+
+def test_single_step_answer_judge_input_has_one_rubric_and_no_plan():
+    from tests.test_observability import judge_all
+
+    model = recording_model()
+    judge_all(model, plan=PLAN[:1], evidence=[{"tool": "get_terminals", "content": "Caixa 1 offline", "step": 1}])
+    system, human = answer_input(model)
+
+    assert "Rubric for Intent 'support':" in system and "Step 1 (support)" not in system
+    assert "Plan:" not in human and "Step 1:" not in human
+
+
 def test_judge_prompt_hash_covers_the_total_evidence_cap(monkeypatch):
     import app.judge as judge_module
 
