@@ -117,3 +117,19 @@ def test_agreement_skips_unjudged_runs_and_unknown_ids():
     assert stats["unmatched"] == ["b.1", "zz.9"]
     # No human fail among the matched items: the false-pass rate is undefined.
     assert stats["false_pass_rate"] is None
+
+
+def test_agreement_with_two_labellers_adds_human_human_kappa():
+    results = {"runs": [run(s, answer_score=1.0) for s in "abcd"]}
+    ana = [label(f"{s}.1", g, 1, labeller="ana") for s, g in zip("abcd", ["pass", "fail", "pass", "fail"], strict=True)]
+    # Bia relabels three of Ana's items blind and agrees on all three.
+    bia = [label(f"{s}.1", g, 1, labeller="bia") for s, g in zip("abc", ["pass", "fail", "pass"], strict=True)]
+    stats = agreement(results, ana + bia)
+    assert stats["labeller"] == "ana"  # the labeller with most labels
+    assert stats["items"] == 4
+    assert stats["human_human"] == {"labellers": ["ana", "bia"], "items": 3, "kappa": 1.0}
+
+
+def test_agreement_with_one_labeller_has_no_human_human_kappa():
+    results = {"runs": [run("a", answer_score=1.0)]}
+    assert agreement(results, [label("a.1", "pass", 1)])["human_human"] is None

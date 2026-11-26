@@ -119,4 +119,21 @@ def agreement(results: dict, labels: Sequence[dict], labeller: str | None = None
             for v, lab in matched
             if judge_outcome(v["score"]) != lab["grounded"]
         ],
+        "human_human": human_human(labels),
+    }
+
+
+def human_human(labels: Sequence[dict]) -> dict | None:
+    """κ between the two labellers with most labels, on the items both labelled: the Judge's ceiling."""
+    names = labellers(labels)
+    if len(names) < 2:
+        return None
+    first, second = names[:2]
+    by_first = {lab["id"]: lab["grounded"] for lab in labels if lab["labeller"] == first}
+    by_second = {lab["id"]: lab["grounded"] for lab in labels if lab["labeller"] == second}
+    shared = [i for i in by_first if i in by_second]
+    return {
+        "labellers": [first, second],
+        "items": len(shared),
+        "kappa": cohen_kappa([by_first[i] for i in shared], [by_second[i] for i in shared]),
     }
