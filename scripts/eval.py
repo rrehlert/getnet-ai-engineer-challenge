@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from app.graph import agent_for_result
-from app.judge import EVIDENCE_CAP, JUDGES, evidence_chars, judge_prompt_sha256, run_judges
+from app.judge import JUDGES, evidence_chars, evidence_truncated, judge_prompt_sha256, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
@@ -55,8 +55,9 @@ NOT_JUSTIFIED = "not justified"
 # intents_needed (dataset label), intent, agent, answer, plan (Steps), plan_type (single|parallel|dependent,
 # None for a failed run), replanned, routing_ok, facts_ok, missing_facts, plan_ok (None: not labelled),
 # verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed);
-# the Judges' inputs for `--rejudge`: user_id, sources, evidence [{tool, content}] (uncapped), handoff,
-# today (ISO date the graph used), evidence_chars (before the Judge cap), evidence_truncated.
+# the Judges' inputs for `--rejudge`: user_id, sources, evidence [{tool, content, step?}] (uncapped; `step`:
+# the Step id, multi-step Plans), handoff, today (ISO date the graph used), evidence_chars (before the Judge
+# caps), evidence_truncated (a per-Step or total cap cut some of it).
 Record = dict
 
 
@@ -408,12 +409,11 @@ def _run_once(
         )
         # The Judges' inputs, kept uncapped so `--rejudge` can re-score this reply.
         evidence = list(result.get("evidence", []))
-        chars = evidence_chars(evidence)
         record.update(
             sources=result.get("sources", []),
             evidence=evidence,
-            evidence_chars=chars,
-            evidence_truncated=chars > EVIDENCE_CAP,
+            evidence_chars=evidence_chars(evidence),
+            evidence_truncated=evidence_truncated(evidence),
             handoff=result.get("handoff"),
         )
         record["verdicts"] = _judge(judge_model, privacy, record)

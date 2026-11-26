@@ -130,3 +130,71 @@ def test_eval_and_rejudge_judge_each_record_against_its_stored_today(tmp_path, m
     assert {s["today"] for s in seen[:-1]} == {TODAY}
     assert seen[-1]["today"] == date(2026, 11, 20)
     assert json.loads(path.read_text())["runs"][0]["today"] == "2026-11-20"
+
+
+# Ticket 05: the Evidence cap applies per Step, plus a total hard cap.
+
+def item(step, chars, tool="search_corpus", fill="x"):
+    e = {"tool": tool, "content": fill * chars}
+    return e if step is None else {**e, "step": step}
+
+
+def kept(text):
+    """The Evidence text before the truncation marker."""
+    return text.split("\n[Evidence truncated:")[0]
+
+
+def test_single_step_evidence_is_cut_at_6000_characters_with_the_marker_and_no_step_header():
+    from app.judge import evidence_truncated, format_evidence
+
+    text = format_evidence([item(None, 7000)])
+
+    assert "Step" not in text
+    assert len(kept(text)) == 6000 and "[Evidence truncated:" in text
+    assert evidence_truncated([item(None, 7000)]) is True
+    assert evidence_truncated([item(None, 5000)]) is False
+
+
+def test_each_step_gets_its_own_cap_so_a_long_step_does_not_crowd_out_the_next():
+    from app.judge import evidence_truncated, format_evidence
+
+    both_under = [item(1, 5000, fill="a"), item(2, 5000, fill="b")]
+    text = format_evidence(both_under)
+    # 10000 characters in total, each Step under 6000: nothing cut.
+    assert "truncated" not in text and "a" * 5000 in text and "b" * 5000 in text
+    assert evidence_truncated(both_under) is False
+
+    long_first = [item(1, 9000, fill="a"), item(2, 100, fill="b")]
+    step1, step2 = format_evidence(long_first).split("Step 2")
+    assert "[Evidence truncated:" in step1 and "a" * 6100 not in step1
+    assert "b" * 100 in step2 and "truncated" not in step2
+    assert evidence_truncated(long_first) is True
+
+
+def test_multi_step_evidence_is_grouped_by_step_with_a_header_per_step():
+    from app.judge import format_evidence
+
+    evidence = [item(1, 10, "get_terminals"), item(2, 10, "search_corpus"), item(1, 10, "get_sales")]
+    step1, step2 = format_evidence(evidence).split("Step 2")
+
+    assert step1.startswith("Step 1") and "get_terminals" in step1 and "get_sales" in step1
+    assert "search_corpus" in step2 and "get_sales" not in step2
+
+
+def test_total_cap_cuts_all_the_evidence_at_18000_characters_with_the_marker():
+    from app.judge import evidence_truncated, format_evidence
+
+    evidence = [item(i, 5900) for i in (1, 2, 3, 4)]  # a Replan can add Steps; each under its cap
+    text = format_evidence(evidence)
+
+    assert len(kept(text)) == 18000 and "[Evidence truncated:" in text
+    assert evidence_truncated(evidence) is True
+
+
+def test_judge_prompt_hash_covers_the_total_evidence_cap(monkeypatch):
+    import app.judge as judge_module
+
+    before = judge_module.judge_prompt_sha256()
+    monkeypatch.setattr(judge_module, "EVIDENCE_TOTAL_CAP", 1)
+
+    assert judge_module.judge_prompt_sha256() != before

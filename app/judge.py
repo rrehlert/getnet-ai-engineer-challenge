@@ -20,8 +20,10 @@ from app.router import INTENT_POLICY
 log = logging.getLogger(__name__)
 
 FLAG_BELOW = 0.7
-# Total characters of Evidence shown to the `answer` Judge.
+# Characters of Evidence shown to the `answer` Judge per Step (a single-Step reply: in total),
+# so one long Step can't crowd the others out; and a hard cap on all of it.
 EVIDENCE_CAP = 6000
+EVIDENCE_TOTAL_CAP = 18000
 
 
 class Verdict(BaseModel):
@@ -144,23 +146,60 @@ answered, lower the more of the Message is left unanswered."""
 )
 
 
-def _evidence_text(evidence: Sequence[Evidence]) -> str:
-    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+def _evidence_text(evidence: Sequence[Evidence], start: int = 1) -> str:
+    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, start))
 
 
 def evidence_chars(evidence: Sequence[Evidence]) -> int:
-    """Characters of Evidence the `answer` Judge would see before the cap (above `EVIDENCE_CAP`: truncated)."""
+    """Characters of Evidence before the caps (all items, no Step headers)."""
     return len(_evidence_text(evidence))
 
 
-def format_evidence(evidence: Sequence[Evidence]) -> str:
-    """Evidence items in order, cut at `EVIDENCE_CAP` characters in total with a marker."""
+def by_step(evidence: Sequence[Evidence]) -> list[tuple[int | None, list[Evidence]]]:
+    """Evidence items grouped by the Step that produced them, Steps in id order (untagged: None, first)."""
+    groups: dict[int | None, list[Evidence]] = {}
+    for e in evidence:
+        groups.setdefault(e.get("step"), []).append(e)
+    return sorted(groups.items(), key=lambda g: -1 if g[0] is None else g[0])
+
+
+def _cut(text: str, cap: int) -> tuple[str, int]:
+    """`text` cut at `cap` characters with a marker, and how many characters were cut."""
+    if len(text) <= cap:
+        return text, 0
+    cut = len(text) - cap
+    return text[:cap] + f"\n[Evidence truncated: {cut} more characters cut]", cut
+
+
+def _capped_evidence(evidence: Sequence[Evidence]) -> tuple[str, int]:
+    """The Evidence text the Judges see, and the characters the caps cut (0: nothing cut).
+    One Step (or untagged Evidence): items in order, cut at `EVIDENCE_CAP`. Several Steps: one
+    block per Step under a `Step <id>` header, each cut at `EVIDENCE_CAP`. Then all of it at
+    `EVIDENCE_TOTAL_CAP`. Items are numbered across Steps."""
     if not evidence:
-        return "(none)"
-    text = _evidence_text(evidence)
-    if len(text) <= EVIDENCE_CAP:
-        return text
-    return text[:EVIDENCE_CAP] + f"\n[Evidence truncated: {len(text) - EVIDENCE_CAP} more characters cut]"
+        return "(none)", 0
+    groups = by_step(evidence)
+    if len(groups) == 1:
+        text, cut = _cut(_evidence_text(evidence), EVIDENCE_CAP)
+    else:
+        blocks, cut, start = [], 0, 1
+        for step, items in groups:
+            block, step_cut = _cut(_evidence_text(items, start), EVIDENCE_CAP)
+            blocks.append(f"Step {step}:\n{block}")
+            cut, start = cut + step_cut, start + len(items)
+        text = "\n\n".join(blocks)
+    text, total_cut = _cut(text, EVIDENCE_TOTAL_CAP)
+    return text, cut + total_cut
+
+
+def format_evidence(evidence: Sequence[Evidence]) -> str:
+    """The Evidence as the Judges see it: per-Step blocks and caps (see `_capped_evidence`)."""
+    return _capped_evidence(evidence)[0]
+
+
+def evidence_truncated(evidence: Sequence[Evidence]) -> bool:
+    """True if a cap cut any of this Evidence from the `answer` Judge's input."""
+    return _capped_evidence(evidence)[1] > 0
 
 
 def format_plan(plan: Sequence[dict] | None, intent: Intent) -> str:
@@ -230,7 +269,7 @@ def _coverage_input(
 
 
 def judge_prompt_sha256() -> str:
-    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence cap: the eval runner
+    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence caps: the eval runner
     records it so Judge Scores from different Judge prompts are not compared unawares."""
     parts = {
         "route": ROUTE_PROMPT,
@@ -243,6 +282,7 @@ def judge_prompt_sha256() -> str:
         "coverage": COVERAGE_PROMPT,
         "date_rule": DATE_RULE,
         "evidence_cap": EVIDENCE_CAP,
+        "evidence_total_cap": EVIDENCE_TOTAL_CAP,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
