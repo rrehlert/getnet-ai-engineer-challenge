@@ -4,6 +4,7 @@ Runs after the reply is sent; failures are logged, never raised. `run_judges` al
 returns the verdicts, so the eval runner can aggregate them.
 """
 
+import hashlib
 import json
 import logging
 from collections.abc import Sequence
@@ -126,11 +127,20 @@ answered, lower the more of the Message is left unanswered."""
 )
 
 
+def _evidence_text(evidence: Sequence[Evidence]) -> str:
+    return "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+
+
+def evidence_chars(evidence: Sequence[Evidence]) -> int:
+    """Characters of Evidence the `answer` Judge would see before the cap (above `EVIDENCE_CAP`: truncated)."""
+    return len(_evidence_text(evidence))
+
+
 def format_evidence(evidence: Sequence[Evidence]) -> str:
     """Evidence items in order, cut at `EVIDENCE_CAP` characters in total with a marker."""
     if not evidence:
         return "(none)"
-    text = "\n\n".join(f"[{i}] {e['tool']}\n{e['content']}" for i, e in enumerate(evidence, 1))
+    text = _evidence_text(evidence)
     if len(text) <= EVIDENCE_CAP:
         return text
     return text[:EVIDENCE_CAP] + f"\n[Evidence truncated: {len(text) - EVIDENCE_CAP} more characters cut]"
@@ -191,6 +201,23 @@ def _coverage_input(message: str, intent: Intent, answer: str, user_id: str | No
     merchant = ANONYMOUS_MERCHANT if user_id is None else user_id
     human = f"Merchant: {merchant}\nMessage: {message}\nIntent chosen: {intent}\nReply: {answer}"
     return [("system", system), ("human", human)]
+
+
+def judge_prompt_sha256() -> str:
+    """sha256 of every Judge system prompt, rubric and rule, plus the Evidence cap: the eval runner
+    records it so Judge Scores from different Judge prompts are not compared unawares."""
+    parts = {
+        "route": ROUTE_PROMPT,
+        "answer": ANSWER_PROMPT,
+        "answer_rubrics": ANSWER_RUBRICS,
+        "escalation_rubric": ESCALATION_RUBRIC,
+        "anonymous_support_rubric": ANONYMOUS_SUPPORT_RUBRIC,
+        "anonymous_merchant": ANONYMOUS_MERCHANT,
+        "anonymous_coverage_rule": ANONYMOUS_COVERAGE_RULE,
+        "coverage": COVERAGE_PROMPT,
+        "evidence_cap": EVIDENCE_CAP,
+    }
+    return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
 # Judge Type -> (structured output schema, prompt builder)
