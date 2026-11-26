@@ -1,10 +1,13 @@
 import itertools
 import json
 from datetime import UTC, date, datetime
+from typing import Any
 
 import httpx
 import openai
 import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.graph import build_graph
 from scripts.eval import (
@@ -21,7 +24,7 @@ from scripts.eval import (
     summarize,
     threshold_decision,
 )
-from tests.test_observability import FakeJudgeModel, coverage, grounded, verdict
+from tests.test_observability import coverage, grounded, verdict
 
 
 def record(
@@ -257,8 +260,29 @@ def support(state):
     return {"answer": f"Terminal of {state['user_id']} is offline.", "steps": ["support"], "tokens": 20}
 
 
+class SchemaJudgeModel(GenericFakeChatModel):
+    """Answers each Judge with the schema it asks for: route 1.0; `answer` 0.5, as a claim checklist
+    or a plain `Verdict` (escalated, anonymous login, unsupported); coverage incomplete at 0.4."""
+
+    messages: Any = iter(())
+    asked_for: str = ""  # the schema name of the Judge being answered
+
+    def bind_tools(self, tools, **kw):
+        [schema] = tools
+        return self.model_copy(update={"asked_for": schema.__name__})
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.asked_for == "Verdict":
+            message = verdict(1.0) if "judge the Router" in messages[0].content else verdict(0.5)
+        elif self.asked_for == "ClaimsVerdict":
+            message = grounded(0.5)
+        else:
+            message = coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
 def judge_model():
-    return FakeJudgeModel(messages=itertools.cycle([verdict(1.0), grounded(0.5), coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)]))
+    return SchemaJudgeModel()
 
 
 def run_eval_with(tmp_path, graph=None, runs=2, **kwargs):
@@ -596,6 +620,9 @@ def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, m
     assert anonymous["agent"] == "router" and anonymous["routing_ok"] is True
     assert seen[0]["handoff"] is not None
     assert seen[1]["handoff"] is None
+    # Both are judged with a plain Verdict (Handoff Brief; login reply): no verdict goes missing.
+    assert merchant["verdicts"]["answer"] == anonymous["verdicts"]["answer"] == {"score": 0.5, "reason": "r"}
+    assert results["overall"]["judges_missing"] == {"route": 0, "answer": 0, "coverage": 0}
 
 
 # --- Orchestration: Plans in records, plan accuracy, plan-type breakdown, thresholds ---
