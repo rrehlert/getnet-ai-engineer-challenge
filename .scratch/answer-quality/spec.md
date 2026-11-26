@@ -76,3 +76,21 @@ Follow the orchestration pattern: a feature log `ANSWER_QUALITY_RUN_DIARY.md` wi
 - Synthesizer "I couldn't find…" before the transfer → ticket 07.
 - `answer` Judge called an English Message Portuguese → ticket 04.
 - Not covered here: a Handoff Brief gave a stolen terminal `priority: normal` (Escalator; separate ticket if wanted).
+
+## Comments
+
+### Code review fixes
+
+Off the clock; all fakes, no LLM or web calls.
+
+- **Calibration threshold:** `scripts/calibrate.py` imports `FLAG_BELOW` from `app/judge.py` (no own `JUDGE_PASS`); test pins Judge pass to it.
+- **Shared helpers:** `scripts/formatting.py` holds `rate` (`empty` arg: eval aggregates keep 0, agreement stats None), `pct`, `num`, `display`, `ROOT`; both scripts use them. Missing values print `n/a` in the eval summary too (was `-`); the delta columns (`_signed`, `_points`) keep `-`. One `_judged` filter in calibrate (used by `agreement` and `_answered`).
+- **`--rejudge`:** recomputes `evidence_chars` / `evidence_truncated` from the stored Evidence with the current caps (`_evidence_size`, shared with `_run_once`); test with a lowered cap.
+- **One date per request:** `GraphState.today` (and `StepInput.today`, copied to each Step's specialist). `/chat` reads the auth clock once, puts it in the graph state and passes the same date to the Judges (`judge(..., today)`). Customer Support and Knowledge use the state's `today`, else their injectable `today` clock (Knowledge now reads it via a `KnowledgeContext` runtime context, like Support's). Eval: `_run_once` calls `today()` once, gives it to the graph and records it. Tests: Support/Knowledge prefer the state date; every Step gets it; `/chat` with a clock that moves a day per read gives the Agents and the Judge the same date; eval graph sees the recorded date.
+- **`GroundingVerdict` → `ClaimsVerdict`** (GLOSSARY avoids "grounding"); hash key `grounding_schema` → `claims_schema`, so `judge_prompt_sha256` changes (baseline will warn: expected, ticket 10 re-runs anyway). README updated; closed ticket 06 text left as written.
+- **`answer_mode`** (`escalated` / `multi_step` / `anonymous_login` / `unsupported` / `claims`) decides rubric and schema; `answer_rubric`, `_claim_shaped`, `answer_schema` and `_answer_input` use it. Every `JUDGES` entry is now (schema picker function, prompt builder) (`_always(schema)` for route/coverage). `run_judges` `verdicts` typed `dict[str, Verdict | ClaimsVerdict]`.
+- **Naming around `plan_type`:** `LABELLED_PLAN_TYPES` from a `LabelledPlanType` Literal (`Scenario.plan_type`), `_plan_type_ok`, results keys `plan_type_correct` / `plan_type_rate`. A results file with the older `typed_correct` key is recomputed from its runs (test).
+- **test_eval fake Judge:** `SchemaJudgeModel` answers with the schema each Judge binds (route Verdict 1.0, `answer` checklist or plain Verdict 0.5, coverage 0.4); the escalated + anonymous test now asserts both get an `answer` verdict and none is missing.
+- **ADR 0003 check:** real tokenizer of `paraphrase-multilingual-MiniLM-L12-v2` (fastembed, truncation off): 2 of 641 Chunks exceed 128 tokens (136, 173), both `/duvidas/taxas/`; note added to README "Retrieval tuning". ADR not changed.
+- **README:** privacy note that `evals/calibration/` is committed with fixture data only and must stay out of git with real Merchant data.
+- **Left out (as asked):** a `JudgeInput` type for the Judge inputs and typed run Records (`Record = dict` stays); score formula, thresholds, diary.
