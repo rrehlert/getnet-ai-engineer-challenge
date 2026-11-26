@@ -141,17 +141,33 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
     return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
 
 
+def _plan_shape_ok(record: Record) -> bool:
+    """Right agent set and, when the scenario labels one, the right plan type (`parallel`/`dependent`)."""
+    expected = record.get("expected_plan_type")  # absent in records from before the label: the set decides
+    return record.get("plan_ok") is True and (expected is None or record.get("plan_type") == expected)
+
+
 def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
-    """Labelled scenarios only: runs whose set of Plan agents == `intents_needed` (a failed run is wrong)."""
+    """Labelled scenarios only (a failed run is wrong), two ways: `correct`/`rate` = the set of Plan agents ==
+    `intents_needed` (the original metric, kept comparable); `typed_correct`/`typed_rate` = that and the plan type."""
     scenarios = {}
     for sid, records in by_scenario.items():
         if not records[0]["intents_needed"]:
             continue
+        runs = len(records)
         correct = sum(r.get("plan_ok") is True for r in records)
-        scenarios[sid] = {"runs": len(records), "correct": correct, "rate": _rate(correct, len(records))}
+        typed = sum(_plan_shape_ok(r) for r in records)
+        scenarios[sid] = {
+            "runs": runs, "correct": correct, "rate": _rate(correct, runs),
+            "typed_correct": typed, "typed_rate": _rate(typed, runs),
+        }
     runs = sum(s["runs"] for s in scenarios.values())
     correct = sum(s["correct"] for s in scenarios.values())
-    return {"scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs)}
+    typed = sum(s["typed_correct"] for s in scenarios.values())
+    return {
+        "scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs),
+        "typed_correct": typed, "typed_rate": _rate(typed, runs),
+    }
 
 
 def _percentile(values: list[float], p: float) -> float | None:
@@ -213,8 +229,9 @@ def _single_step_runs(records: list[Record]) -> list[Record]:
 
 
 def _plan_accuracy_of(results: dict) -> dict:
-    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)."""
-    if "plan_accuracy" in results:
+    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)
+    or before the plan type check (no `typed_correct`: equals sets only)."""
+    if "typed_correct" in results.get("plan_accuracy", {}):
         return results["plan_accuracy"]
     by_scenario: dict[str, list[Record]] = defaultdict(list)
     for r in results.get("runs", []):
@@ -349,6 +366,7 @@ def _run_once(
         "user_id": scenario.user_id,
         "expected_intent": scenario.intent,
         "intents_needed": scenario.intents_needed,
+        "expected_plan_type": scenario.plan_type,  # dataset label (parallel|dependent); None: not checked
         "intent": None,
         "agent": None,
         "answer": None,
@@ -559,10 +577,15 @@ def _num(value: float | None, fmt: str) -> str:
 def _plan_accuracy_lines(results: dict) -> list[str]:
     accuracy = _plan_accuracy_of(results)
     lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {_pct(accuracy['rate'])}"
-             f" (labelled scenarios, threshold ≥{PLAN_ACCURACY_MIN:.0%})"]
+             f" (labelled scenarios, agent sets only, threshold ≥{PLAN_ACCURACY_MIN:.0%})",
+             f"  with plan type {accuracy['typed_correct']}/{accuracy['runs']} = {_pct(accuracy['typed_rate'])}"
+             " (agent sets and parallel/dependent)"]
     for sid, s in accuracy["scenarios"].items():
         message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
-        lines.append(f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}  {message}")
+        lines.append(
+            f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}"
+            f"  with type {s['typed_correct']}/{s['runs']} = {_pct(s['typed_rate'])}  {message}"
+        )
     return lines
 
 
