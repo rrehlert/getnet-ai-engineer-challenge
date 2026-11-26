@@ -207,7 +207,7 @@ def test_judge_reason_is_redacted_and_judges_are_told_not_to_quote_personal_data
 
     reasons = [j["reason"] for _, j in lines(caplog, "judge")]
     assert reasons == ["Merchant [EMAIL] with CPF [CPF] was answered."] * 3
-    for _schema, build in JUDGES.values():
+    for _pick_schema, build in JUDGES.values():
         (_, system), _ = build(message="hi", intent="knowledge", answer="ok", sources=[], evidence=[])
         assert "personal data" in system
 

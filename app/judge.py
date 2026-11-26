@@ -7,7 +7,7 @@ returns the verdicts, so the eval runner can aggregate them.
 import hashlib
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import date
 from typing import Literal
 
@@ -48,7 +48,7 @@ class Claim(BaseModel):
 MAJOR_MISS_PENALTY = 0.5
 
 
-class GroundingVerdict(BaseModel):
+class ClaimsVerdict(BaseModel):
     """The claims of the reply, each checked against the Evidence. The score is computed from them."""
 
     claims: list[Claim] = Field(description="Every claim the reply makes, one fact each.")
@@ -165,7 +165,7 @@ Rate only correctness and grounding of what the reply says. Missing parts are sc
 separate coverage Judge; do not lower the score for omissions.
 """
 
-# The `answer` Judge's scoring instruction: a claim checklist (`GroundingVerdict`) for a reply
+# The `answer` Judge's scoring instruction: a claim checklist (`ClaimsVerdict`) for a reply
 # whose rubric is about claims; a plain 0-1 Score (`Verdict`) otherwise (see `answer_schema`).
 CLAIMS_RULE = """List every claim the reply makes, one fact each, in your own short words. For each, say
 whether the Evidence supports it and its severity: major for amounts, dates, statuses, codes,
@@ -290,30 +290,54 @@ def format_history(history: Sequence[dict]) -> str:
     return "\n".join(f"{t['role']}: {t['content']}" for t in history) or "(none)"
 
 
-def answer_rubric(intent: Intent, user_id: str | None) -> str:
-    """The `answer` rubric for one Intent (a Step's agent); the login rubric for an anonymous
-    visitor's `support` / `human`."""
+AnswerMode = Literal["escalated", "multi_step", "anonymous_login", "unsupported", "claims"]
+
+
+def answer_mode(
+    intent: Intent, user_id: str | None = "", handoff: dict | None = None, plan: Sequence[dict] | None = None, **_
+) -> AnswerMode:
+    """How the `answer` Judge judges a reply, which decides its rubric and schema:
+    `escalated` (a Handoff Brief, multi-step or not: escalation rubric), `multi_step` (2+ Steps: a
+    rubric per Step), `anonymous_login` (an anonymous visitor's `support` / `human`: login rubric),
+    `unsupported` (a refusal: politeness rubric), else `claims` (the Intent's rubric, about claims)."""
+    if handoff is not None:
+        return "escalated"
+    if is_multi_step(plan):
+        return "multi_step"
     if user_id is None and intent in LOGIN_INTENTS:
+        return "anonymous_login"
+    if intent == "unsupported":
+        return "unsupported"
+    return "claims"
+
+
+def answer_rubric(intent: Intent, user_id: str | None, handoff: dict | None = None) -> str:
+    """The `answer` rubric for one Intent (a Step's agent): the escalation rubric with a Handoff
+    Brief, the login rubric for an anonymous visitor's `support` / `human`, else the Intent's."""
+    mode = answer_mode(intent, user_id, handoff)
+    if mode == "escalated":
+        return ESCALATION_RUBRIC
+    if mode == "anonymous_login":
         return ANONYMOUS_SUPPORT_RUBRIC
     return ANSWER_RUBRICS.get(intent, ANSWER_RUBRICS["knowledge"])
 
 
 def _claim_shaped(intent: Intent, user_id: str | None) -> bool:
-    """The rubric of this Intent is about the reply's claims (not politeness or a login request)."""
-    return intent != "unsupported" and not (user_id is None and intent in LOGIN_INTENTS)
+    """The rubric of this Intent (a Step's agent) is about the reply's claims."""
+    return answer_mode(intent, user_id) == "claims"
 
 
 def answer_schema(
     intent: Intent, user_id: str | None = "", handoff: dict | None = None, plan: Sequence[dict] | None = None, **_
 ) -> type[BaseModel]:
-    """The `answer` Judge's output: `GroundingVerdict` (claim checklist, Score computed in code) when
-    the reply is judged on its claims; `Verdict` (the model's 0-1 Score) for an escalated Turn (the
-    Handoff Brief is judged), an anonymous visitor's login reply and an `unsupported` refusal, which
-    aren't claim-shaped. A multi-step Plan uses the checklist if any Step's rubric is about claims."""
-    if handoff is not None:
-        return Verdict
-    agents = [s["agent"] for s in plan] if is_multi_step(plan) else [intent]
-    return GroundingVerdict if any(_claim_shaped(a, user_id) for a in agents) else Verdict
+    """The `answer` Judge's output: `ClaimsVerdict` (claim checklist, Score computed in code) in the
+    `claims` mode; `Verdict` (the model's 0-1 Score) for an escalated Turn (the Handoff Brief is
+    judged), an anonymous visitor's login reply and an `unsupported` refusal, which aren't
+    claim-shaped. A multi-step Plan uses the checklist if any Step's rubric is about claims."""
+    mode = answer_mode(intent, user_id, handoff, plan)
+    if mode == "multi_step":
+        return ClaimsVerdict if any(_claim_shaped(s["agent"], user_id) for s in plan) else Verdict
+    return ClaimsVerdict if mode == "claims" else Verdict
 
 
 def _answer_input(
@@ -330,12 +354,8 @@ def _answer_input(
     **_,
 ) -> list[tuple[str, str]]:
     # An escalated Turn is judged on its Handoff Brief, multi-step or not.
-    per_step = handoff is None and is_multi_step(plan)
-    if handoff is not None:
-        rubric = ESCALATION_RUBRIC
-    else:
-        rubric = answer_rubric(intent, user_id)
-    scoring = CLAIMS_RULE if answer_schema(intent, user_id, handoff, plan) is GroundingVerdict else SCORE_RULE
+    per_step = answer_mode(intent, user_id, handoff, plan) == "multi_step"
+    scoring = CLAIMS_RULE if answer_schema(intent, user_id, handoff, plan) is ClaimsVerdict else SCORE_RULE
     plan_line = f"Plan:\n{format_plan(plan, intent)}\n" if per_step else ""
     human = (
         f"{format_today(today)}\nMessage: {message}\nIntent: {intent}\n{plan_line}Reply: {answer}\n"
@@ -352,7 +372,7 @@ def _answer_input(
         rubrics = "\n".join(f"Step {s['id']} ({s['agent']}): {answer_rubric(s['agent'], user_id)}" for s in plan)
         system = ANSWER_PLAN_PROMPT.format(rubrics=rubrics, scoring=scoring)
     else:
-        system = ANSWER_PROMPT.format(intent=intent, rubric=rubric, scoring=scoring)
+        system = ANSWER_PROMPT.format(intent=intent, rubric=answer_rubric(intent, user_id, handoff), scoring=scoring)
     return [("system", system), ("human", human)]
 
 
@@ -382,18 +402,23 @@ def judge_prompt_sha256() -> str:
         "claims_rule": CLAIMS_RULE,
         "score_rule": SCORE_RULE,
         "major_miss_penalty": MAJOR_MISS_PENALTY,
-        "grounding_schema": GroundingVerdict.model_json_schema(),
+        "claims_schema": ClaimsVerdict.model_json_schema(),
         "evidence_cap": EVIDENCE_CAP,
         "evidence_total_cap": EVIDENCE_TOTAL_CAP,
     }
     return hashlib.sha256(json.dumps(parts, sort_keys=True, ensure_ascii=False).encode()).hexdigest()
 
 
-# Judge Type -> (structured output schema, or a function of the Judge inputs picking one; prompt builder)
-JUDGES = {
-    "route": (Verdict, _route_input),
+def _always(schema: type[BaseModel]) -> Callable[..., type[BaseModel]]:
+    """A schema picker for a Judge Type whose output never depends on the Judge inputs."""
+    return lambda **_: schema
+
+
+# Judge Type -> (function of the Judge inputs picking the structured output schema; prompt builder)
+JUDGES: dict[str, tuple[Callable[..., type[BaseModel]], Callable[..., list[tuple[str, str]]]]] = {
+    "route": (_always(Verdict), _route_input),
     "answer": (answer_schema, _answer_input),
-    "coverage": (Coverage, _coverage_input),
+    "coverage": (_always(Coverage), _coverage_input),
 }
 
 
@@ -402,7 +427,7 @@ def log_fields(verdict: BaseModel) -> dict:
     counts only: claim text may hold personal data."""
     if isinstance(verdict, Coverage):
         return verdict.model_dump(exclude={"score", "reason"})
-    if isinstance(verdict, GroundingVerdict):
+    if isinstance(verdict, ClaimsVerdict):
         return {"claims_total": len(verdict.claims), "claims_unsupported": verdict.claims_unsupported}
     return {}
 
@@ -422,7 +447,7 @@ def run_judges(
     history: Sequence[dict] = (),
     plan: Sequence[dict] | None = None,
     today: date | None = None,
-) -> dict[str, Verdict | GroundingVerdict]:
+) -> dict[str, Verdict | ClaimsVerdict]:
     """Run every Judge Type, log one line each, and return the verdicts by Judge Type.
 
     `user_id` None means an anonymous visitor (not logged in). `handoff` is the Handoff Brief
@@ -435,7 +460,7 @@ def run_judges(
     A Judge that fails is logged as an error and left out of the result.
     """
     texts = privacy.text_fields(message=message, answer=answer)
-    verdicts: dict[str, Verdict] = {}
+    verdicts: dict[str, Verdict | ClaimsVerdict] = {}
     inputs = dict(
         message=message,
         intent=intent,
@@ -448,9 +473,8 @@ def run_judges(
         plan=plan,
         today=today,
     )
-    for judge_type, (schema, build_input) in JUDGES.items():
-        if not isinstance(schema, type):
-            schema = schema(**inputs)
+    for judge_type, (pick_schema, build_input) in JUDGES.items():
+        schema = pick_schema(**inputs)
         try:
             verdict = model.with_structured_output(schema, method="function_calling").invoke(build_input(**inputs))
             if not isinstance(verdict, schema):

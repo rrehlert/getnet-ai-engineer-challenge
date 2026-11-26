@@ -42,7 +42,7 @@ def verdict(score, reason="r"):
 def grounding(claims=(), not_found_ok=False, reason="r"):
     """The `answer` Judge's claim checklist; no claims and `not_found_ok` False scores 0.0."""
     args = {"claims": list(claims), "not_found_ok": not_found_ok, "reason": reason}
-    return AIMessage(content="", tool_calls=[{"name": "GroundingVerdict", "args": args, "id": "c3", "type": "tool_call"}])
+    return AIMessage(content="", tool_calls=[{"name": "ClaimsVerdict", "args": args, "id": "c3", "type": "tool_call"}])
 
 
 def grounded(score, reason="r"):
@@ -298,10 +298,10 @@ def test_coverage_judge_prompt_uses_the_intent_policy_and_sees_the_reply():
     from app.judge import JUDGES
     from app.router import INTENT_POLICY
 
-    schema, build = JUDGES["coverage"]
+    pick_schema, build = JUDGES["coverage"]
     (_, system), (_, human) = build(message="m?", intent="support", answer="the reply", sources=[], evidence=[])
 
-    assert schema.__name__ == "Coverage"
+    assert pick_schema(message="m?", intent="support").__name__ == "Coverage"
     assert INTENT_POLICY in system
     assert "the reply" in human and "Intent chosen: support" in human
 

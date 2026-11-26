@@ -2,6 +2,8 @@
 
 from datetime import date
 
+import pytest
+
 from app.judge import JUDGES
 
 TODAY = date(2026, 11, 26)  # a Thursday
@@ -263,9 +265,9 @@ def claim(supported, severity="major", text="c"):
 
 
 def grounding_score(claims, not_found_ok=False):
-    from app.judge import GroundingVerdict
+    from app.judge import ClaimsVerdict
 
-    return GroundingVerdict(claims=claims, not_found_ok=not_found_ok, reason="r").score
+    return ClaimsVerdict(claims=claims, not_found_ok=not_found_ok, reason="r").score
 
 
 def test_all_claims_supported_scores_one():
@@ -346,7 +348,7 @@ def test_answer_judge_is_told_to_list_claims_not_give_a_score():
     for kw in ({}, {"intent": "knowledge"}, {"plan": PLAN, "evidence": PLAN_EVIDENCE}):
         system, _ = build("answer", **kw)
         assert "List every claim the reply makes" in system and "Score 0-1" not in system
-    assert answer_schema(intent="support", user_id="cliente1988").__name__ == "GroundingVerdict"
+    assert answer_schema(intent="support", user_id="cliente1988").__name__ == "ClaimsVerdict"
 
 
 def test_escalated_anonymous_and_unsupported_replies_keep_the_plain_verdict():
@@ -364,7 +366,29 @@ def test_escalated_anonymous_and_unsupported_replies_keep_the_plain_verdict():
         system, _ = build("answer", **kw)
         assert "Score 0-1" in system and "List every claim" not in system
     # An anonymous multi-step Plan with a knowledge Step still has claims to check.
-    assert answer_schema(intent="support", user_id=None, plan=PLAN).__name__ == "GroundingVerdict"
+    assert answer_schema(intent="support", user_id=None, plan=PLAN).__name__ == "ClaimsVerdict"
+
+
+@pytest.mark.parametrize(("kw", "mode"), [
+    ({"intent": "support", "handoff": {"summary": "s"}, "plan": PLAN}, "escalated"),  # the brief wins over the Plan
+    ({"intent": "support", "plan": PLAN}, "multi_step"),
+    ({"intent": "support", "user_id": None}, "anonymous_login"),
+    ({"intent": "human", "user_id": None}, "anonymous_login"),
+    ({"intent": "unsupported"}, "unsupported"),
+    ({"intent": "knowledge", "user_id": None}, "claims"),
+    ({"intent": "support"}, "claims"),
+])
+def test_answer_mode(kw, mode):
+    from app.judge import answer_mode
+
+    assert answer_mode(**{"user_id": "cliente1988", **kw}) == mode
+
+
+def test_every_judge_type_picks_its_schema_from_the_judge_inputs():
+    from app.judge import JUDGES
+
+    picked = {t: pick(message="m", intent="knowledge", user_id="u").__name__ for t, (pick, _) in JUDGES.items()}
+    assert picked == {"route": "Verdict", "answer": "ClaimsVerdict", "coverage": "Coverage"}
 
 
 def test_judge_prompt_hash_covers_the_claims_rule(monkeypatch):
@@ -377,8 +401,8 @@ def test_judge_prompt_hash_covers_the_claims_rule(monkeypatch):
 
 
 def test_the_model_is_not_asked_for_a_score():
-    from app.judge import GroundingVerdict
+    from app.judge import ClaimsVerdict
 
-    schema = GroundingVerdict.model_json_schema()
+    schema = ClaimsVerdict.model_json_schema()
     assert "score" not in schema["properties"]
     assert {"claims", "not_found_ok", "reason"} <= set(schema["properties"])
