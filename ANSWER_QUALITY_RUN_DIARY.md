@@ -173,3 +173,33 @@ Not done in the hour available: fixing the failed items. They're the next candid
 - A crediário retrieval case.
 - Escalated Steps in the `coverage` rubric.
 - The Judge gaps listed under Calibration.
+
+## Session 9 — 2026-11-27: fact drops (Synthesizer account hints)
+
+This is a reply fix made after run 1's results. The thresholds were not changed.
+
+- **Cause:** in a multi-step reply, the Synthesizer kept the headline numbers but dropped one line from the record's `hint` / `troubleshooting_hints` ("only supports 2.4 GHz", "ask the customer for another card or Pix"). Sometimes the Support answer itself had already shortened it. Ticket 07's prompt rule alone didn't hold.
+- **Fix 1 (`e0da8b0`):** `account_hints()` reads those fields from each not-escalated Support Step's Evidence, and `format_parts` lists them under the part. A prompt rule says to keep every hint that applies, even when another part says no procedure was found. Run 2: dependent facts 6/6 and overall facts 82%. But `answer` fell to 0.79: with unlabelled hints, the Synthesizer attached the expired-card hint (another sale) to the last declined sale (`5ab422c7`: 0.09, `cbdc2a5e`: 0.37).
+- **Fix 2 (`0669757`):** each hint is prefixed with its record (terminal nickname and status, or the sale's method, amount, status, date, time and code), and the prompt says a hint applies only to the record named. Run 3 (`20261127T203623Z`, now the baseline `bf8af7b`):
+
+| # | Threshold | Run 3 | |
+|---|---|---|---|
+| 1 | Judge vs human | 13% vs 42%; 0.50 | PASS |
+| 2 | `answer` mean ≥0.70 | 0.91 | PASS |
+| 3 | Dependent facts ≥75% | 6/6 | PASS |
+| 4 | Overall facts ≥82% | 91% | PASS |
+| 5 | recall@6 14/14 | 14/14 | PASS |
+| 6 | Single-Step routing 100% | 100% | PASS |
+| 7 | Mixed incomplete ≤40% | 10/18 = 56% | **FAIL** |
+| 8 | Plan accuracy ≥90% | 21/21 | PASS |
+
+- **Mixed incomplete** by scenario:
+  - Pix fee `8f86656b` 3/3 and advance fee/timing `451de505` 3/3: no published rate in the Corpus.
+  - Chargeback dispute + Pix `997308cc` 3/3: the dispute is escalated, and the `coverage` Judge counts the transfer as unanswered.
+  - `5ab422c7`: 1/3.
+  - None of these is a dropped fact. The fix would be in the `coverage` rubric (escalated parts) or in the Corpus.
+- **Noise:** single-Step facts went 85% → 74% → 85% across runs 1–3 with no single-Step code change, so a single run moves by about ±10pp. Run 3's 91% overall is partly luck; run 2's 82% is the conservative figure.
+- **Not done:**
+  - Escalated parts in the `coverage` rubric.
+  - Crediário retrieval (1/3 in run 2; run 3 not checked per scenario).
+  - The Judge gaps from Calibration.

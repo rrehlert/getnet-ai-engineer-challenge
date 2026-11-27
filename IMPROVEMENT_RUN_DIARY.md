@@ -46,6 +46,7 @@ Decisions adopted at the start:
 | 6 | 2026-11-25 16:07:39 | 19:16:46 | 2h38m35s (pause 17:40:44–18:11:16) | 7h55m48s | `improve-s6-start`, `improve-s6-stop` |
 | 7 | 2026-11-26 16:03:52 | 16:47:46 | 43m54s | 8h39m42s | `improve-s7-start`, `improve-s7-stop` |
 | 8 | 2026-11-27 16:58:04 | 17:14:54 | 16m50s | 8h56m32s | `improve-s8-start`, `improve-s8-stop` |
+| 9 | 2026-11-27 17:19:20 | 17:51:42 | 32m22s | 9h28m54s | `improve-s9-start`, `improve-s9-stop` |
 
 ## Checkpoints
 
@@ -76,6 +77,7 @@ Decisions adopted at the start:
 | `improve+510m` | `66221df` | 8h30m | `answer-quality` 01, 02, 04–09, 11 merged (632 tests); code review under way |
 | `improve-s7-stop` | `0df0d56` | 8h40m | Code review fixes merged (648 tests). 03 (human labels) and 10 (re-run) open; no eval run |
 | `improve-s8-stop` | `16ae398` | 8h57m | Ticket 10: full eval, new baseline. 5/8 thresholds pass; dependent facts, overall facts and Mixed incomplete fail |
+| `improve-s9-stop` | `bf8af7b` | 9h29m | Synthesizer account hints (labelled by record); 2 evals; 7/8 pass, Mixed incomplete fails; baseline |
 
 ## Sessions
 
@@ -430,3 +432,17 @@ Off the clock, before it started: calibration labelling (ticket 03; `0a9ad00` ru
 Results, the failed thresholds and their causes: [`ANSWER_QUALITY_RUN_DIARY.md`](ANSWER_QUALITY_RUN_DIARY.md) and the README "Answer-quality run".
 
 Off the clock: README (`dbf0de5`), both diaries, ticket 10, spec status. `answer-quality` is **not** merged into `main` (waits for the human).
+
+### Session 9 — 2026-11-27: answer-quality fact drops
+
+The human was asked "do you need me?" and let the agent do this alone; the merge into `main` waits for the human.
+
+| Time | Commit | What |
+|---|---|---|
+| 17:19:20 | `253ecfe` | Clock start (tag `improve-s9-start`) |
+| ~17:20 | `e0da8b0` | Merged `synth-account-hints`: Support Steps give the Synthesizer their tool-output hints verbatim (651 tests). Eval run 2 started |
+| ~17:35 | — | Run 2 (`20261127T202033Z`): dependent facts 6/6, overall 82%, but `answer` 0.79. An unlabelled expired-card hint was attached to the wrong sale (`5ab422c7` `answer` 0.09) |
+| 17:36:21 | `0669757` | Each hint labelled with its record; prompt says a hint applies only to its record. Eval run 3 started |
+| 17:51:42 | `bf8af7b` | Run 3 (`20261127T203623Z`): 7/8 pass; baseline committed. **Clock stop** (tag `improve-s9-stop`) |
+
+Off the clock: README (`cf38504`), diaries. `answer-quality` is **not** merged into `main`.
