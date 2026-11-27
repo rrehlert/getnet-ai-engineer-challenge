@@ -6,6 +6,7 @@ Sources come only from the tools' artifacts, never from model-written text.
 
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import date
 from typing import Any
 
@@ -128,6 +129,15 @@ Tools:
 Rules:
 - Ground every claim in what the tools returned. Never invent fees, rates, prices,
   deadlines or procedures.
+- If the search results disagree on a figure (a rate, a fee, a price), don't pick one:
+  give the range, or each value with the source that gives it, and say that they differ.
+- Procedures: give only steps and menu paths that appear in the tool results, in their
+  order. If the results have no procedure for what was asked, say so and
+  point the Merchant to the page that covers the topic (by its title); never write generic steps.
+- Answer yes or no only when the tool results state it; otherwise say what they do state
+  (e.g. "Getnet needs a Pix key linked to your receiving account", not "Yes, you need a
+  bank account"). A comparison needs results for both sides: if one side is missing,
+  say what was found for each and that the other wasn't found, without ranking them.
 - If the tools return nothing relevant to a general question, say plainly that you
   didn't find the information.{cant_resolve}
 - Use at most a few searches, then answer with what you have.
@@ -176,6 +186,13 @@ def search_corpus_first(request: ModelRequest, handler: Callable[[ModelRequest],
     return handler(request)
 
 
+@dataclass(frozen=True)
+class KnowledgeContext:
+    """Per-run context: the date the prompt states as Today."""
+
+    today: date
+
+
 def make_knowledge(
     model: BaseChatModel, tools: list[BaseTool], today: Callable[[], date] = date.today, corpus_only: bool = False
 ) -> Node:
@@ -183,14 +200,15 @@ def make_knowledge(
     `search_corpus` (an allowlist: any other tool is dropped) and drops the web prompt line, so
     findings from account data never reach the web, and forces a Corpus search on the first
     call (`search_corpus_first`). `escalate_to_human` comes from the escalation middleware,
-    as for the regular agent."""
+    as for the regular agent. The prompt's Today is the state's `today` (the request's date),
+    falling back to the `today` clock."""
     if corpus_only:
         tools = [t for t in tools if t.name == SEARCH_CORPUS]
 
     def agent(anonymous: bool):
         @dynamic_prompt
         def knowledge_prompt(request: ModelRequest) -> str:
-            return build_prompt(today(), anonymous, corpus_only)
+            return build_prompt(request.runtime.context.today, anonymous, corpus_only)
 
         middleware: list = [knowledge_prompt, ToolCallLimitMiddleware(run_limit=KNOWLEDGE_TOOL_CALL_LIMIT)]
         if corpus_only:
@@ -198,7 +216,7 @@ def make_knowledge(
         if not anonymous:
             # Last: its after_model hook runs first, so an escalation is never refused by the limit.
             middleware.append(stop_on_escalation)
-        return create_agent(model, tools=tools, middleware=middleware)
+        return create_agent(model, tools=tools, middleware=middleware, context_schema=KnowledgeContext)
 
     for_merchant, for_anonymous = agent(anonymous=False), agent(anonymous=True)
 
@@ -207,6 +225,7 @@ def make_knowledge(
         out = runner.invoke(
             {"messages": conversation_messages(state)},
             config={"recursion_limit": KNOWLEDGE_RECURSION_LIMIT},
+            context=KnowledgeContext(today=state.get("today") or today()),
         )
         messages = out["messages"]
         return {

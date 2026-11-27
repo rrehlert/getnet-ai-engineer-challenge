@@ -92,8 +92,19 @@ def test_sources_are_deduplicated_across_steps_and_evidence_from_both_is_kept():
 
     assert result["sources"] == [shared, {"url": "https://support.example", "title": "s"}]
     assert result["evidence"] == [
-        {"tool": "support_tool", "content": "support evidence for offline?"},
-        {"tool": "knowledge_tool", "content": "knowledge evidence for wifi?"},
+        {"tool": "support_tool", "content": "support evidence for offline?", "step": 1},
+        {"tool": "knowledge_tool", "content": "knowledge evidence for wifi?", "step": 2},
+    ]
+
+
+def test_each_evidence_item_carries_the_id_of_the_step_that_produced_it():
+    result = run(plan_route(("support", "offline?"), ("knowledge", "wifi?"), ("support", "fees?")))
+
+    assert [(e["tool"], e["step"]) for e in result["evidence"]] == [
+        ("support_tool", 1), ("knowledge_tool", 2), ("support_tool", 3)
+    ]
+    assert result["step_results"][2]["evidence"] == [
+        {"tool": "knowledge_tool", "content": "knowledge evidence for wifi?", "step": 2}
     ]
 
 
@@ -271,3 +282,16 @@ def test_a_mixed_plan_runs_the_independent_step_on_the_web_agent_and_the_depende
     assert result["plan_type"] == "dependent"
     assert result["answer"] == "the one reply"
     assert result["tokens"] == 1 + 7 * 3 + 3
+
+
+def test_every_step_specialist_gets_the_request_date_from_the_state():
+    from datetime import date
+
+    knowledge, support, knowledge_corpus = (
+        fake_specialist("knowledge"), fake_specialist("support"), fake_specialist("knowledge_corpus"))
+    graph = build_graph(SUPPORT_THEN_KNOWLEDGE, knowledge, support, synthesizer=FakeSynthesizer(),
+                        knowledge_corpus=knowledge_corpus)
+
+    graph.invoke({"message": "Caixa 1 Wi-Fi?", "user_id": "cliente1988", "history": [], "today": date(2026, 11, 2)})
+
+    assert [c["today"] for c in support.calls + knowledge_corpus.calls] == [date(2026, 11, 2)] * 2

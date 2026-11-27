@@ -39,6 +39,19 @@ def verdict(score, reason="r"):
     )
 
 
+def grounding(claims=(), not_found_ok=False, reason="r"):
+    """The `answer` Judge's claim checklist; no claims and `not_found_ok` False scores 0.0."""
+    args = {"claims": list(claims), "not_found_ok": not_found_ok, "reason": reason}
+    return AIMessage(content="", tool_calls=[{"name": "ClaimsVerdict", "args": args, "id": "c3", "type": "tool_call"}])
+
+
+def grounded(score, reason="r"):
+    """A claim checklist that scores `score` (to the hundredth) through minor claims only."""
+    hundredths = round(score * 100)
+    claims = [{"text": f"c{i}", "supported": i < hundredths, "severity": "minor"} for i in range(100)]
+    return grounding(claims, reason=reason)
+
+
 def coverage(intents_needed, fully_answered, missing="", score=1.0, reason="r"):
     args = {"intents_needed": intents_needed, "fully_answered": fully_answered, "missing": missing, "score": score, "reason": reason}
     return AIMessage(content="", tool_calls=[{"name": "Coverage", "args": args, "id": "c2", "type": "tool_call"}])
@@ -83,7 +96,7 @@ def test_judges_not_run_when_disabled(caplog):
 
 def test_judges_run_in_background_when_enabled(caplog):
     caplog.set_level(logging.INFO)
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.4, "not grounded"), coverage(["knowledge"], True)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.4, "not grounded"), coverage(["knowledge"], True)]))
     body = post(TestClient(app_for(route_to("knowledge"), judge_enabled=True, judge_model=model))).json()
 
     judged = lines(caplog, "judge")
@@ -189,7 +202,7 @@ def knowledge_with_evidence(state):
 
 
 def test_evidence_reaches_the_answer_judge_but_not_the_chat_response():
-    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["knowledge"], True)]), seen=[])
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["knowledge"], True)]), seen=[])
     graph = build_graph(route_to("knowledge"), knowledge_with_evidence, support)
     client = TestClient(create_app(graph=graph, judge_enabled=True, judge_model=model, auth=auth()))
 
@@ -236,7 +249,7 @@ def judge_all(model, **kw):
 
 def test_run_judges_returns_a_verdict_per_judge_type(caplog):
     caplog.set_level(logging.INFO)
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.8), coverage(["support", "knowledge"], False, "Wi-Fi setup steps", 0.5)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.8), coverage(["support", "knowledge"], False, "Wi-Fi setup steps", 0.5)]))
 
     verdicts = judge_all(model)
 
@@ -247,7 +260,7 @@ def test_run_judges_returns_a_verdict_per_judge_type(caplog):
 
 def test_coverage_verdict_is_parsed_logged_and_returned(caplog):
     caplog.set_level(logging.INFO)
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], False, "Wi-Fi setup steps", 0.5, "half answered")]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support", "knowledge"], False, "Wi-Fi setup steps", 0.5, "half answered")]))
 
     cov = judge_all(model)["coverage"]
 
@@ -263,7 +276,7 @@ def test_coverage_verdict_is_parsed_logged_and_returned(caplog):
 
 
 def test_fully_answered_coverage_scores_one_with_nothing_missing():
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support"], True, "leftover", 0.7)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support"], True, "leftover", 0.7)]))
 
     cov = judge_all(model)["coverage"]
 
@@ -273,7 +286,7 @@ def test_fully_answered_coverage_scores_one_with_nothing_missing():
 def test_personal_data_in_coverage_missing_is_redacted(caplog):
     caplog.set_level(logging.INFO)
     missing = "status of card 4111 1111 1111 1111 for CPF 123.456.789-09"
-    model = FakeJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support"], False, missing, 0.3)]))
+    model = FakeJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support"], False, missing, 0.3)]))
 
     judge_all(model)
 
@@ -285,10 +298,10 @@ def test_coverage_judge_prompt_uses_the_intent_policy_and_sees_the_reply():
     from app.judge import JUDGES
     from app.router import INTENT_POLICY
 
-    schema, build = JUDGES["coverage"]
+    pick_schema, build = JUDGES["coverage"]
     (_, system), (_, human) = build(message="m?", intent="support", answer="the reply", sources=[], evidence=[])
 
-    assert schema.__name__ == "Coverage"
+    assert pick_schema(message="m?", intent="support").__name__ == "Coverage"
     assert INTENT_POLICY in system
     assert "the reply" in human and "Intent chosen: support" in human
 
@@ -302,7 +315,7 @@ PLAN = [
 
 
 def test_route_judge_input_contains_the_plan():
-    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support", "knowledge"], True)]), seen=[])
 
     judge_all(model, plan=PLAN)
 
@@ -327,7 +340,7 @@ def test_chat_judges_receive_the_graph_plan():
             return {"intent": "support", "answer": "Offline; Wi-Fi steps.", "sources": [], "steps": ["router"],
                     "tokens": 1, "plan": PLAN, "plan_type": "dependent"}
 
-    model = RecordingJudgeModel(messages=iter([verdict(0.9), verdict(0.9), coverage(["support", "knowledge"], True)]), seen=[])
+    model = RecordingJudgeModel(messages=iter([verdict(0.9), grounded(0.9), coverage(["support", "knowledge"], True)]), seen=[])
     client = TestClient(create_app(graph=PlanGraph(), judge_enabled=True, judge_model=model, auth=auth()))
 
     assert post(client).status_code == 200
@@ -359,3 +372,26 @@ def test_request_tools_never_list_workflow_nodes(caplog):
     [(_, line)] = lines(caplog, "request")
     assert line["replanned"] is True
     assert set(line["tools"]) == {"search_corpus"}
+
+
+def test_request_line_has_the_synthesizers_dropped_facts_count(caplog):
+    from app.synthesizer import make_synthesizer
+    from tests.test_chat_api import plan_to
+    from tests.test_synthesizer import FakeChatModel
+
+    # The Support answer is "Account cliente1988"; the reply leaves out 1988.
+    graph = build_graph(plan_to("support", "knowledge"), knowledge, support, knowledge_corpus=knowledge,
+                        synthesizer=make_synthesizer(FakeChatModel(reply="Your account; Get Smart has a touchscreen.")))
+    caplog.set_level(logging.INFO)
+    post(TestClient(create_app(graph=graph, auth=auth(), judge_enabled=False)))
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["synth_dropped_facts"] == 1
+
+
+def test_one_step_request_line_has_no_dropped_facts_count(caplog):
+    caplog.set_level(logging.INFO)
+    post(TestClient(app_for(route_to("knowledge"))))
+
+    [(_, line)] = lines(caplog, "request")
+    assert line["synth_dropped_facts"] is None

@@ -1,10 +1,13 @@
 import itertools
 import json
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
+from typing import Any
 
 import httpx
 import openai
 import pytest
+from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
+from langchain_core.outputs import ChatGeneration, ChatResult
 
 from app.graph import build_graph
 from scripts.eval import (
@@ -14,13 +17,14 @@ from scripts.eval import (
     format_comparison,
     format_summary,
     mixed_stats,
+    rejudge,
     report,
     run_eval,
     success_checks,
     summarize,
     threshold_decision,
 )
-from tests.test_observability import FakeJudgeModel, coverage, verdict
+from tests.test_observability import coverage, grounded, verdict
 
 
 def record(
@@ -36,6 +40,7 @@ def record(
     plan_type="single",
     plan_ok=None,
     latency_ms=5,
+    expected_plan_type=None,
 ):
     """A run record as the runner writes it; `coverage` is (intents_needed, fully_answered)."""
     verdicts = {judge_type: {"score": score, "reason": "r"} for judge_type, score in (scores or {}).items()}
@@ -63,6 +68,7 @@ def record(
         "error": error,
         "plan_type": None if error else plan_type,
         "plan_ok": plan_ok,
+        "expected_plan_type": expected_plan_type,
         "replanned": False,
     }
 
@@ -232,7 +238,7 @@ def dataset(tmp_path):
                 "scenarios": [
                     {"message": "What is Get Smart?", "user_id": "cliente1988", "intent": "knowledge", "facts": [["touchscreen"]]},
                     {"message": "Caixa 1 offline, how to set Wi-Fi?", "user_id": "cliente2024", "intent": "support",
-                     "intents_needed": ["support", "knowledge"]},
+                     "intents_needed": ["support", "knowledge"], "plan_type": "dependent"},
                 ]
             }
         )
@@ -254,8 +260,29 @@ def support(state):
     return {"answer": f"Terminal of {state['user_id']} is offline.", "steps": ["support"], "tokens": 20}
 
 
+class SchemaJudgeModel(GenericFakeChatModel):
+    """Answers each Judge with the schema it asks for: route 1.0; `answer` 0.5, as a claim checklist
+    or a plain `Verdict` (escalated, anonymous login, unsupported); coverage incomplete at 0.4."""
+
+    messages: Any = iter(())
+    asked_for: str = ""  # the schema name of the Judge being answered
+
+    def bind_tools(self, tools, **kw):
+        [schema] = tools
+        return self.model_copy(update={"asked_for": schema.__name__})
+
+    def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+        if self.asked_for == "Verdict":
+            message = verdict(1.0) if "judge the Router" in messages[0].content else verdict(0.5)
+        elif self.asked_for == "ClaimsVerdict":
+            message = grounded(0.5)
+        else:
+            message = coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)
+        return ChatResult(generations=[ChatGeneration(message=message)])
+
+
 def judge_model():
-    return FakeJudgeModel(messages=itertools.cycle([verdict(1.0), verdict(0.5), coverage(["support", "knowledge"], False, "Wi-Fi steps", 0.4)]))
+    return SchemaJudgeModel()
 
 
 def run_eval_with(tmp_path, graph=None, runs=2, **kwargs):
@@ -532,6 +559,37 @@ def test_save_baseline_copies_the_results_file(tmp_path):
     assert "baseline saved" in text
 
 
+def test_report_with_labels_adds_a_calibration_block(tmp_path):
+    path, _ = run_eval_with(tmp_path)
+    runs = json.loads(path.read_text(encoding="utf-8"))["runs"]
+    labels = tmp_path / "labels.jsonl"
+    labels.write_text(
+        "".join(
+            json.dumps({"id": f"{r['scenario']}.{r['run']}", "labeller": "ana", "grounded": "pass", "score": 1,
+                        "unsupported_claims": [], "note": ""}) + "\n"
+            for r in runs
+            if r["error"] is None
+        ),
+        encoding="utf-8",
+    )
+    baseline = tmp_path / "baseline.json"
+
+    text = report(path, baseline_path=baseline, labels_path=labels, save_baseline=True)
+
+    assert "calibration" in text and "raw agreement" in text
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["calibration"]["labeller"] == "ana"
+    assert saved["calibration"]["items"] == sum(r["error"] is None for r in runs)
+    assert json.loads(baseline.read_text(encoding="utf-8"))["calibration"] == saved["calibration"]
+
+
+def test_report_without_labels_has_no_calibration_block(tmp_path):
+    path, _ = run_eval_with(tmp_path)
+    text = report(path, baseline_path=tmp_path / "baseline.json")
+    assert "calibration" not in text
+    assert "calibration" not in json.loads(path.read_text(encoding="utf-8"))
+
+
 def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, monkeypatch):
     import scripts.eval as eval_module
 
@@ -562,6 +620,9 @@ def test_eval_checks_the_agent_and_judges_escalations_with_the_brief(tmp_path, m
     assert anonymous["agent"] == "router" and anonymous["routing_ok"] is True
     assert seen[0]["handoff"] is not None
     assert seen[1]["handoff"] is None
+    # Both are judged with a plain Verdict (Handoff Brief; login reply): no verdict goes missing.
+    assert merchant["verdicts"]["answer"] == anonymous["verdicts"]["answer"] == {"score": 0.5, "reason": "r"}
+    assert results["overall"]["judges_missing"] == {"route": 0, "answer": 0, "coverage": 0}
 
 
 # --- Orchestration: Plans in records, plan accuracy, plan-type breakdown, thresholds ---
@@ -592,6 +653,8 @@ def test_runner_records_plan_plan_type_and_replanned(tmp_path):
     assert single["plan"] == [{"id": 1, "agent": "knowledge", "sub_question": "", "depends_on": []}]
     assert single["plan_type"] == "single" and single["replanned"] is False
     assert single["plan_ok"] is None
+    assert mixed["expected_plan_type"] == "dependent" and single["expected_plan_type"] is None
+    assert results["plan_accuracy"]["plan_type_correct"] == 1
 
 
 def test_runner_passes_the_plan_to_the_judges(tmp_path, monkeypatch):
@@ -624,11 +687,54 @@ def test_plan_accuracy_overall_and_per_labelled_scenario():
 
     accuracy = aggregate(records)["plan_accuracy"]
 
-    assert accuracy["scenarios"] == {
-        "14": {"runs": 2, "correct": 1, "rate": 0.5},
-        "15": {"runs": 2, "correct": 1, "rate": 0.5},
+    assert {sid: (s["runs"], s["correct"], s["rate"]) for sid, s in accuracy["scenarios"].items()} == {
+        "14": (2, 1, 0.5),
+        "15": (2, 1, 0.5),
     }
     assert (accuracy["runs"], accuracy["correct"], accuracy["rate"]) == (4, 2, 0.5)
+
+
+def test_plan_accuracy_with_plan_type_needs_the_agent_set_and_the_labelled_shape():
+    def run(plan_ok, plan_type, expected):
+        return record("14", "support", intents_needed=NEEDED, plan_ok=plan_ok, plan_type=plan_type,
+                      expected_plan_type=expected)
+
+    records = [
+        run(True, "parallel", "parallel"),  # right set, right shape
+        run(True, "dependent", "parallel"),  # right set, serial for nothing: wrong with type
+        run(False, "parallel", "parallel"),  # wrong set: wrong both ways
+        record("23", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent",
+               expected_plan_type="dependent"),
+        record("15", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent"),  # unlabelled shape
+    ]
+
+    accuracy = aggregate(records)["plan_accuracy"]
+
+    assert (accuracy["correct"], accuracy["rate"]) == (4, 0.8)  # sets only, as before
+    assert (accuracy["plan_type_correct"], accuracy["plan_type_rate"]) == (3, 0.6)  # sets + plan type
+    assert accuracy["scenarios"]["14"]["correct"] == 2 and accuracy["scenarios"]["14"]["plan_type_correct"] == 1
+    assert accuracy["scenarios"]["15"]["plan_type_correct"] == 1  # no label: the set alone decides
+
+
+def test_plan_accuracy_with_plan_type_for_records_from_before_the_label_equals_sets_only():
+    old = record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent")
+    del old["expected_plan_type"]
+
+    accuracy = aggregate([old])["plan_accuracy"]
+
+    assert accuracy["plan_type_correct"] == accuracy["correct"] == 1
+
+
+def test_a_results_file_with_the_older_typed_correct_key_still_reads():
+    rec = record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent",
+                 expected_plan_type="parallel")
+    results = results_of([rec])
+    results["plan_accuracy"] = {"runs": 1, "correct": 1, "rate": 1.0, "typed_correct": 0, "typed_rate": 0.0,
+                                "scenarios": {}}
+
+    text = format_summary(results)
+
+    assert "with plan type 0/1 = 0%" in text  # recomputed from the runs
 
 
 def test_breakdown_by_plan_type():
@@ -716,15 +822,18 @@ def test_single_step_facts_compare_only_scenarios_on_both_sides():
 def test_summary_shows_plan_accuracy_and_plan_types():
     results = results_of([
         record("01", tokens=10, latency_ms=100, facts_ok=True),
-        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900),
-        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100),
+        record("14", "support", intents_needed=NEEDED, plan_ok=True, plan_type="dependent", tokens=90, latency_ms=900,
+               expected_plan_type="parallel"),
+        record("14", "support", intents_needed=NEEDED, plan_ok=False, plan_type="dependent", tokens=110, latency_ms=1100,
+               expected_plan_type="parallel"),
     ])
     results["per_scenario"]["14"]["message"] = "Caixa 1 is offline: how do I set up Wi-Fi on that model?"
 
     summary = format_summary(results)
 
-    assert "plan accuracy 1/2 = 50%" in summary
-    assert "14 1/2 = 50%" in summary and "Caixa 1 is offline" in summary
+    assert "plan accuracy 1/2 = 50%" in summary  # sets only: the old number
+    assert "with plan type 0/2 = 0%" in summary
+    assert "14 1/2 = 50%  with type 0/2 = 0%" in summary and "Caixa 1 is offline" in summary
     [dependent] = [line for line in summary.splitlines() if line.startswith("dependent")]
     assert "runs   2" in dependent and "tokens 100" in dependent
     assert "p50 900ms" in dependent and "p90 1100ms" in dependent
@@ -761,3 +870,160 @@ def test_report_prints_success_thresholds_with_pass_fail(tmp_path):
     assert any("single-Step facts" in line and "PASS" in line for line in lines)
     assert any("single-Step routing" in line and "PASS" in line for line in lines)
     assert any("plan accuracy" in line and "≥90%" in line and "PASS" in line for line in lines)
+
+
+# --- Records keep Evidence; re-judge mode ---
+
+
+class EvidenceGraph:
+    """A graph result with Evidence over the Judge cap, Sources and a Handoff Brief."""
+
+    def invoke(self, state):
+        if "Get Smart" in state["message"]:
+            return {"intent": "knowledge", "answer": "Get Smart has a touchscreen.", "tokens": 5,
+                    "sources": ["https://getnet.example/smart"],
+                    "evidence": [{"tool": "search_corpus", "content": "x" * 7000}]}
+        return {"intent": "support", "answer": "Offline.", "tokens": 5,
+                "evidence": [{"tool": "get_terminals", "content": "Caixa 1 offline"}],
+                "handoff": {"summary": "terminal offline"}}
+
+
+def test_records_keep_evidence_sources_today_and_truncation(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=EvidenceGraph(), runs=1, today=lambda: date(2026, 11, 11))
+
+    product, account = results["runs"]
+    assert product["evidence"] == [{"tool": "search_corpus", "content": "x" * 7000}]  # uncapped
+    assert product["sources"] == ["https://getnet.example/smart"]
+    assert product["user_id"] == "cliente1988" and product["handoff"] is None
+    assert product["today"] == "2026-11-11"
+    assert product["evidence_chars"] > 7000 and product["evidence_truncated"] is True
+    assert account["handoff"] == {"summary": "terminal offline"}
+    assert account["evidence_chars"] < 100 and account["evidence_truncated"] is False
+
+
+def test_the_graph_gets_the_recorded_date_called_once_per_run(tmp_path):
+    seen = []
+    days = iter([date(2026, 11, 11), date(2026, 11, 12)])
+
+    class DateGraph:
+        def invoke(self, state):
+            seen.append(state["today"])
+            return {"intent": "knowledge", "answer": "a", "tokens": 1}
+
+    _, results = run_eval_with(tmp_path, graph=DateGraph(), runs=1, today=lambda: next(days))
+
+    assert seen == [date(2026, 11, 11), date(2026, 11, 12)]
+    assert [r["today"] for r in results["runs"]] == ["2026-11-11", "2026-11-12"]
+
+
+class TwoStepEvidenceGraph:
+    """Two Steps of 5000 characters of Evidence each: over 6000 in total, under the per-Step cap."""
+
+    def invoke(self, state):
+        return {"intent": "support", "answer": "Offline; set up Wi-Fi in Settings.", "tokens": 5,
+                "evidence": [{"tool": "get_terminals", "content": "a" * 5000, "step": 1},
+                             {"tool": "search_corpus", "content": "b" * 5000, "step": 2}]}
+
+
+def test_evidence_truncated_follows_the_per_step_cap(tmp_path):
+    _, results = run_eval_with(tmp_path, graph=TwoStepEvidenceGraph(), runs=1)
+
+    record = results["runs"][0]
+    assert record["evidence_chars"] > 10000
+    assert record["evidence_truncated"] is False
+    assert record["evidence"][1]["step"] == 2  # the Step id is kept for `--rejudge`
+
+
+def test_metadata_carries_the_judge_prompt_hash_which_changes_with_a_rubric(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    _, results = run_eval_with(tmp_path, runs=1)
+    before = results["metadata"]["judge_prompt_sha256"]
+    monkeypatch.setitem(judge_module.ANSWER_RUBRICS, "knowledge", "A different rubric.")
+
+    assert len(before) == 64
+    assert judge_module.judge_prompt_sha256() != before
+
+
+def test_comparison_warns_when_the_judge_prompts_differ():
+    text = format_comparison(results_of([record()], judge_prompt_sha256="new"), results_of([record()]))
+
+    assert "WARNING: judge_prompt_sha256 differs" in text
+
+
+def stored(scenario, answer, *, error=None, scores=None, **inputs):
+    """A record as a results file stores it, with the Judges' inputs."""
+    return record(scenario, scores=scores or {"route": 0.1, "answer": 0.1}, error=error) | {
+        "index": 1, "run": 1, "answer": None if error else answer, "plan": None, "user_id": "cliente1988", "sources": [],
+        "evidence": [], "evidence_chars": 0, "evidence_truncated": False, "handoff": None, "today": "2026-11-11",
+        **inputs,
+    }
+
+
+def results_file(tmp_path, records):
+    results = results_of(records, judge_prompt_sha256="old", eval_runs=1)
+    results["retrieval"] = {"recall_at_4": 0.9}
+    path = tmp_path / "20261110T000000Z.json"
+    path.write_text(json.dumps(results))
+    return path
+
+
+def test_rejudge_rescores_stored_replies_without_the_graph(tmp_path, monkeypatch):
+    import scripts.eval as eval_module
+
+    seen = []
+    real = eval_module.run_judges
+
+    def spy(model, **kwargs):
+        seen.append(kwargs)
+        return real(model, **kwargs)
+
+    monkeypatch.setattr(eval_module, "run_judges", spy)
+    evidence = [{"tool": "search_corpus", "content": "Get Smart: touchscreen"}]
+    source = results_file(tmp_path, [
+        stored("01", "Get Smart has a touchscreen.", evidence=evidence, sources=["s1"], plan=DEPENDENT_PLAN),
+        stored("02", None, error="rate_limited", scores={}),
+    ])
+
+    path = rejudge(source, judge_model=judge_model(), judge_model_name="openai:judge2",
+                   out_dir=tmp_path / "results", now=NOW)
+
+    results = json.loads(path.read_text())
+    answered, failed = results["runs"]
+    assert answered["verdicts"]["route"]["score"] == 1.0 and answered["verdicts"]["answer"]["score"] == 0.5
+    assert answered["verdicts"]["coverage"]["fully_answered"] is False
+    assert failed["verdicts"] == {} and failed["error"] == "rate_limited"
+    [inputs] = seen  # the failed run is not judged
+    assert inputs["evidence"] == evidence and inputs["sources"] == ["s1"] and inputs["plan"] == DEPENDENT_PLAN
+    assert inputs["message"] == "message 01" and inputs["user_id"] == "cliente1988"
+    assert results["overall"]["judges"]["route"]["mean"] == 1.0  # aggregates recomputed
+    meta = results["metadata"]
+    assert meta["rejudged_from"] == str(source)
+    assert meta["judge_model"] == "openai:judge2" and meta["judge_prompt_sha256"] != "old"
+    assert meta["reply_model"] == "openai:reply" and meta["dataset_sha256"] == "abc"
+    assert results["retrieval"] == {"recall_at_4": 0.9}
+    assert path == tmp_path / "results" / "20261111T203005Z.json"
+
+
+def test_rejudge_refuses_a_results_file_without_stored_evidence(tmp_path):
+    old = record("01", scores={"route": 1.0}) | {"answer": "a", "plan": None}
+    source = results_file(tmp_path, [old])
+
+    with pytest.raises(ValueError, match="Evidence"):
+        rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+
+def test_rejudge_recomputes_evidence_size_and_truncation_with_the_current_caps(tmp_path, monkeypatch):
+    import app.judge as judge_module
+
+    monkeypatch.setattr(judge_module, "EVIDENCE_CAP", 100)
+    evidence = [{"tool": "search_corpus", "content": "x" * 500}]
+    # Stored under older, larger caps: not truncated then.
+    source = results_file(tmp_path, [stored("01", "Get Smart has a touchscreen.", evidence=evidence,
+                                            evidence_chars=1, evidence_truncated=False)])
+
+    path = rejudge(source, judge_model=judge_model(), judge_model_name="j", out_dir=tmp_path / "results", now=NOW)
+
+    [rejudged] = json.loads(path.read_text())["runs"]
+    assert rejudged["evidence_chars"] > 500
+    assert rejudged["evidence_truncated"] is True

@@ -29,6 +29,7 @@ accumulated across nodes, so each node returns only its own.
 import logging
 import operator
 from collections.abc import Callable, Iterable
+from datetime import date
 from typing import Annotated, Literal, NotRequired, TypedDict
 
 from langgraph.graph import END, START, StateGraph
@@ -117,6 +118,8 @@ class Evidence(TypedDict):
 
     tool: str
     content: str
+    # Multi-step Plans only: the id of the Step whose specialist saw it (the `answer` Judge groups by it).
+    step: NotRequired[int]
 
 
 HISTORY_TURNS = 10  # Turns of history the Agents see before the current Message
@@ -168,6 +171,10 @@ def merge_step_results(
 class GraphState(TypedDict):
     message: str
     user_id: str | None  # the Merchant; None for an anonymous visitor
+    # The date the request is answered for (`/chat`: the auth clock; eval: the run's date). The
+    # Agents resolve account data and "today" for it, and the Judges get the same date. Absent: each
+    # Agent's own clock.
+    today: NotRequired[date]
     # The last HISTORY_TURNS Turns of the Conversation before `message`, oldest first;
     # empty for a new Conversation or an anonymous visitor.
     history: NotRequired[list[HistoryTurn]]
@@ -188,6 +195,8 @@ class GraphState(TypedDict):
     uncovered: NotRequired[list[int]]
     # Set by the Replan: the Router Agent replanned once; no second Critic or Replan.
     replanned: NotRequired[bool]
+    # Set by the Synthesizer: how many Customer Support facts its reply left out (a logged signal).
+    synth_dropped_facts: NotRequired[int]
     steps: Annotated[list[str], operator.add]
     tokens: Annotated[int, operator.add]
 
@@ -198,6 +207,7 @@ class StepInput(TypedDict):
     step: PlanStep
     user_id: str | None
     history: list[HistoryTurn]
+    today: NotRequired[date]  # the request's date, when the state has one
     # A dependent Step's usable dependency answers (text only, never Evidence); empty otherwise.
     findings: NotRequired[list[str]]
 
@@ -340,6 +350,8 @@ def send_ready_steps(state: GraphState, plan: list[PlanStep] | None = None) -> l
         findings = [a for a in (usable_answer(results[d]) for d in step["depends_on"]) if a]
         step_input: StepInput = {"step": step, "user_id": state["user_id"], "history": state.get("history", []),
                           "findings": findings}
+        if "today" in state:
+            step_input["today"] = state["today"]
         sends.append(Send(STEP_NODE, step_input))
     return sends
 
@@ -359,7 +371,7 @@ def step_state(step_input: StepInput) -> GraphState:
     """What a Step's specialist sees: the history, and the Step's sub-question (plus any
     findings from the Steps it depends on) as the current Message."""
     step = step_input["step"]
-    return {
+    state: GraphState = {
         "message": step_message(step_input),
         "user_id": step_input["user_id"],
         "history": step_input["history"],
@@ -367,6 +379,9 @@ def step_state(step_input: StepInput) -> GraphState:
         "steps": [],
         "tokens": 0,
     }
+    if "today" in step_input:
+        state["today"] = step_input["today"]
+    return state
 
 
 def run_step(step_input: StepInput, specialists: dict[str, Node]) -> dict:
@@ -393,7 +408,7 @@ def run_step(step_input: StepInput, specialists: dict[str, Node]) -> dict:
         "sub_question": step["sub_question"],
         "answer": update.get("answer", ""),
         "sources": update.get("sources", []),
-        "evidence": update.get("evidence", []),
+        "evidence": [{**e, "step": step["id"]} for e in update.get("evidence", [])],
         "escalation_reason": specialist_reason(update),
         "trace": steps,
         "tokens": tokens,

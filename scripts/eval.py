@@ -1,11 +1,13 @@
 """In-process eval runner: every scenario of `evals/scenarios.json`, `EVAL_RUNS` times each.
 
-Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only]
+Usage: uv run python -m scripts.eval [--save-baseline | --retrieval-only] [--rejudge RESULTS_FILE] [--labels [FILE]]
 Builds the production graph (needs an LLM key, no server), runs the Judges synchronously
-with Evidence, measures retrieval recall@4 on `evals/retrieval.json`, writes
+with Evidence, measures retrieval recall@k (k = TOP_K) on `evals/retrieval.json`, writes
 `evals/results/<UTC timestamp>.json`, prints a summary and the deltas vs `evals/baseline.json`.
 `--save-baseline` then copies this run's results over the baseline.
-`--retrieval-only` measures just recall@4 against the Corpus index (no LLM key needed).
+`--retrieval-only` measures just recall@k against the Corpus index (no LLM key needed).
+`--rejudge` re-scores a results file's stored replies with the current Judges (no graph).
+`--labels` adds a `calibration` block: the `answer` Judge vs human labels (`scripts/calibrate.py`).
 """
 
 import argparse
@@ -20,16 +22,18 @@ import sys
 import time
 import uuid
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from datetime import UTC, datetime
+from collections.abc import Callable, Iterable, Mapping
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
 from app.graph import agent_for_result
-from app.judge import JUDGES, run_judges
+from app.judge import JUDGES, evidence_chars, evidence_truncated, judge_prompt_sha256, run_judges
 from app.llm import is_provider_error, provider_error_code
 from app.observability import LogPrivacy
 from app.rag import CORPUS_DIR, Index
+from scripts.calibrate import LABELS, calibration, format_agreement
+from scripts.formatting import NA, ROOT, display, num, pct, rate
 from scripts.retrieval import (
     RETRIEVAL_SET,
     format_retrieval,
@@ -38,11 +42,10 @@ from scripts.retrieval import (
 )
 from scripts.scenarios import DATASET, Scenario, check_reply, load_scenarios, plan_of, plan_type_of
 
-ROOT = Path(__file__).resolve().parent.parent
 RESULTS_DIR = ROOT / "evals" / "results"
 BASELINE = ROOT / "evals" / "baseline.json"
 # Metadata that must match the baseline's for deltas to be like-for-like.
-LIKE_FOR_LIKE_FIELDS = ("reply_model", "judge_model", "dataset_sha256")
+LIKE_FOR_LIKE_FIELDS = ("reply_model", "judge_model", "judge_prompt_sha256", "dataset_sha256")
 DEFAULT_RUNS = 3
 
 MIXED_RATE_THRESHOLD = 0.10
@@ -53,12 +56,11 @@ NOT_JUSTIFIED = "not justified"
 # A run record (JSON-ready dict): scenario (id), index, run, message, expected_intent,
 # intents_needed (dataset label), intent, agent, answer, plan (Steps), plan_type (single|parallel|dependent,
 # None for a failed run), replanned, routing_ok, facts_ok, missing_facts, plan_ok (None: not labelled),
-# verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed).
+# verdicts {Judge Type: verdict dict}, tokens, latency_ms, error (None, or why the graph failed);
+# the Judges' inputs for `--rejudge`: user_id, sources, evidence [{tool, content, step?}] (uncapped; `step`:
+# the Step id, multi-step Plans), handoff, today (ISO date the graph used), evidence_chars (before the Judge
+# caps), evidence_truncated (a per-Step or total cap cut some of it).
 Record = dict
-
-
-def _rate(passed: int, total: int) -> float:
-    return passed / total if total else 0
 
 
 def summarize(records: list[Record]) -> dict:
@@ -77,8 +79,8 @@ def summarize(records: list[Record]) -> dict:
     return {
         "runs": len(records),
         "errors": sum(r["error"] is not None for r in records),
-        "routing_pass_rate": _rate(sum(r["routing_ok"] for r in records), len(records)),
-        "fact_pass_rate": _rate(sum(with_facts), len(with_facts)) if with_facts else None,
+        "routing_pass_rate": rate(sum(r["routing_ok"] for r in records), len(records), 0),
+        "fact_pass_rate": rate(sum(with_facts), len(with_facts)),
         "judges": {
             judge_type: {"mean": sum(values) / len(values), "min": min(values), "n": len(values)}
             for judge_type, values in scores.items()
@@ -106,8 +108,8 @@ def mixed_stats(records: list[Record]) -> dict:
     judged = _coverage(records)
     mixed = [c for c in judged if len(set(c["intents_needed"])) > 1]
     incomplete = [c for c in mixed if not c["fully_answered"]]
-    mixed_rate = _rate(len(mixed), len(judged))
-    incomplete_rate = _rate(len(incomplete), len(mixed))
+    mixed_rate = rate(len(mixed), len(judged), 0)
+    incomplete_rate = rate(len(incomplete), len(mixed), 0)
     return {
         "judged": len(judged),
         "mixed": len(mixed),
@@ -131,24 +133,40 @@ def _labelled_mixed(by_scenario: dict[str, list[Record]]) -> dict:
             "intents_needed": needed,
             "judged": len(judged),
             "agreed": agreed,
-            "agreement_rate": _rate(agreed, len(judged)),
+            "agreement_rate": rate(agreed, len(judged), 0),
         }
     judged = sum(s["judged"] for s in scenarios.values())
     agreed = sum(s["agreed"] for s in scenarios.values())
-    return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": _rate(agreed, judged)}
+    return {"scenarios": scenarios, "judged": judged, "agreed": agreed, "agreement_rate": rate(agreed, judged, 0)}
+
+
+def _plan_type_ok(record: Record) -> bool:
+    """Right agent set and, when the scenario labels one, the right plan type (`parallel`/`dependent`)."""
+    expected = record.get("expected_plan_type")  # absent in records from before the label: the set decides
+    return record.get("plan_ok") is True and (expected is None or record.get("plan_type") == expected)
 
 
 def plan_accuracy(by_scenario: dict[str, list[Record]]) -> dict:
-    """Labelled scenarios only: runs whose set of Plan agents == `intents_needed` (a failed run is wrong)."""
+    """Labelled scenarios only (a failed run is wrong), two ways: `correct`/`rate` = the set of Plan agents ==
+    `intents_needed` (the original metric, kept comparable); `plan_type_correct`/`plan_type_rate` = that and the plan type."""
     scenarios = {}
     for sid, records in by_scenario.items():
         if not records[0]["intents_needed"]:
             continue
+        runs = len(records)
         correct = sum(r.get("plan_ok") is True for r in records)
-        scenarios[sid] = {"runs": len(records), "correct": correct, "rate": _rate(correct, len(records))}
+        plan_type_ok = sum(_plan_type_ok(r) for r in records)
+        scenarios[sid] = {
+            "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
+            "plan_type_correct": plan_type_ok, "plan_type_rate": rate(plan_type_ok, runs, 0),
+        }
     runs = sum(s["runs"] for s in scenarios.values())
     correct = sum(s["correct"] for s in scenarios.values())
-    return {"scenarios": scenarios, "runs": runs, "correct": correct, "rate": _rate(correct, runs)}
+    plan_type_ok = sum(s["plan_type_correct"] for s in scenarios.values())
+    return {
+        "scenarios": scenarios, "runs": runs, "correct": correct, "rate": rate(correct, runs, 0),
+        "plan_type_correct": plan_type_ok, "plan_type_rate": rate(plan_type_ok, runs, 0),
+    }
 
 
 def _percentile(values: list[float], p: float) -> float | None:
@@ -165,7 +183,7 @@ def _mean(values: list[float]) -> float | None:
 
 def _fact_rate(records: list[Record]) -> float | None:
     facts = [r["facts_ok"] for r in records if r["facts_ok"] is not None]
-    return _rate(sum(facts), len(facts)) if facts else None
+    return rate(sum(facts), len(facts))
 
 
 def plan_type_of_record(record: Record) -> str | None:
@@ -210,8 +228,10 @@ def _single_step_runs(records: list[Record]) -> list[Record]:
 
 
 def _plan_accuracy_of(results: dict) -> dict:
-    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)."""
-    if "plan_accuracy" in results:
+    """Plan accuracy; recomputed from the runs for a results file from before Plans (no `plan_ok`: wrong)
+    or before the plan type check (no `plan_type_correct`, or its older name `typed_correct`: recomputed,
+    with plan type equal to sets only where records lack the label)."""
+    if "plan_type_correct" in results.get("plan_accuracy", {}):
         return results["plan_accuracy"]
     by_scenario: dict[str, list[Record]] = defaultdict(list)
     for r in results.get("runs", []):
@@ -231,7 +251,7 @@ def success_checks(results: dict, baseline: dict | None) -> list[dict]:
     mixed = results["mixed"]
     incomplete = mixed["incomplete_rate"] if mixed["mixed"] else None
     single = _single_step_runs(results["runs"])
-    routing = _rate(sum(r["routing_ok"] for r in single), len(single)) if single else None
+    routing = rate(sum(r["routing_ok"] for r in single), len(single))
     facts = base_facts = None
     if baseline is not None:
         base_single = _single_step_runs(baseline.get("runs", []))
@@ -262,7 +282,7 @@ def _scenario_summary(records: list[Record]) -> dict:
         "expected_intent": first["expected_intent"],
         **summarize(records),
         "coverage": {
-            "fully_answered_rate": _rate(sum(c["fully_answered"] for c in coverage), len(coverage)),
+            "fully_answered_rate": rate(sum(c["fully_answered"] for c in coverage), len(coverage), 0),
             "intents_needed": [c["intents_needed"] for c in coverage],
             "missing": [c["missing"] for c in coverage if c["missing"]],
         },
@@ -310,28 +330,71 @@ def scenario_id(scenario: Scenario) -> str:
     return hashlib.sha256(scenario.message.encode()).hexdigest()[:8]
 
 
-def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run: int, scenario: Scenario) -> Record:
+def _judge(judge_model: Any, privacy: LogPrivacy, record: Record) -> dict:
+    """The three Judges on a record's stored inputs: verdicts by Judge Type, JSON-ready."""
+    verdicts = run_judges(
+        judge_model,
+        privacy=privacy,
+        trace_id=uuid.uuid4().hex,
+        message=record["message"],
+        intent=record["intent"],
+        answer=record["answer"],
+        sources=record["sources"],
+        evidence=record["evidence"],
+        user_id=record["user_id"],
+        handoff=record["handoff"],
+        plan=record["plan"],
+        today=date.fromisoformat(record["today"]),
+    )
+    return {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
+
+
+def _evidence_size(evidence: list) -> dict:
+    """`evidence_chars` (before the Judge caps) and `evidence_truncated` (a cap cut some), with the current caps."""
+    return {"evidence_chars": evidence_chars(evidence), "evidence_truncated": evidence_truncated(evidence)}
+
+
+def _run_once(
+    graph: Any,
+    judge_model: Any,
+    privacy: LogPrivacy,
+    index: int,
+    run: int,
+    scenario: Scenario,
+    today: Callable[[], date] = date.today,
+) -> Record:
     record: Record = {
         "scenario": scenario_id(scenario),
         "index": index,
         "run": run,
         "message": scenario.message,
+        "user_id": scenario.user_id,
         "expected_intent": scenario.intent,
         "intents_needed": scenario.intents_needed,
+        "expected_plan_type": scenario.plan_type,  # dataset label (parallel|dependent); None: not checked
         "intent": None,
         "agent": None,
         "answer": None,
         "plan": None,
         "plan_type": None,  # None: the run failed before a Plan
         "replanned": False,
+        "sources": [],
+        "evidence": [],
+        "evidence_chars": 0,
+        "evidence_truncated": False,
+        "handoff": None,
+        "today": None,  # set below: the date given to the graph
         "verdicts": {},
         "tokens": 0,
         "error": None,
     }
+    # One date per run: the graph's Agents resolve account data and "today" for it, and the Judges get it.
+    day = today()
+    record["today"] = day.isoformat()
     started = time.perf_counter()
     try:
         # The Merchant (None: anonymous visitor) goes straight into graph state, no HTTP or token.
-        result = graph.invoke({"message": scenario.message, "user_id": scenario.user_id})
+        result = graph.invoke({"message": scenario.message, "user_id": scenario.user_id, "today": day})
     except Exception as exc:
         record["error"] = provider_error_code(exc) if is_provider_error(exc) else f"error: {exc!r}"
         result = {}
@@ -350,20 +413,15 @@ def _run_once(graph: Any, judge_model: Any, privacy: LogPrivacy, index: int, run
         record.update(
             plan=plan_of(result), plan_type=plan_type_of(result), replanned=bool(result.get("replanned", False))
         )
-        verdicts = run_judges(
-            judge_model,
-            privacy=privacy,
-            trace_id=uuid.uuid4().hex,
-            message=scenario.message,
-            intent=intent,
-            answer=answer,
+        # The Judges' inputs, kept uncapped so `--rejudge` can re-score this reply.
+        evidence = list(result.get("evidence", []))
+        record.update(
             sources=result.get("sources", []),
-            evidence=result.get("evidence", []),
-            user_id=scenario.user_id,
+            evidence=evidence,
+            **_evidence_size(evidence),
             handoff=result.get("handoff"),
-            plan=record["plan"],
         )
-        record["verdicts"] = {judge_type: v.model_dump() for judge_type, v in verdicts.items()}
+        record["verdicts"] = _judge(judge_model, privacy, record)
     return record
 
 
@@ -380,11 +438,13 @@ def run_eval(
     index: Index | None = None,
     retrieval_set: Path = RETRIEVAL_SET,
     corpus_dir: Path = CORPUS_DIR,
+    today: Callable[[], date] = date.today,
 ) -> Path:
     """Run every scenario `runs` times, Judge each reply, write the results file and return its path.
 
     `graph` is anything with `.invoke(state) -> state`. A failing run is recorded, not raised.
-    With an `index`, the results also carry recall@4 on `retrieval_set`.
+    With an `index`, the results also carry recall@k on `retrieval_set`. `today` gives each
+    run's date: it goes into the graph state (the Agents use it) and is recorded for the Judges.
     """
     now = now or datetime.now(UTC)
     raw = Path(dataset).read_bytes()
@@ -395,19 +455,26 @@ def run_eval(
     records = []
     for i, scenario in enumerate(scenarios, 1):
         for run in range(1, runs + 1):
-            record = _run_once(graph, judge_model, privacy, i, run, scenario)
+            record = _run_once(graph, judge_model, privacy, i, run, scenario, today)
             records.append(record)
             print(f"[{i:02d}.{run}] {record['intent'] or record['error']}", file=sys.stderr)
+    metadata = {
+        **_run_metadata(now),
+        "reply_model": reply_model,
+        "judge_model": judge_model_name,
+        "judge_prompt_sha256": judge_prompt_sha256(),
+        "eval_runs": runs,
+        "dataset_sha256": hashlib.sha256(raw).hexdigest(),
+        **({"retrieval_sha256": _sha256(retrieval_set)} if index is not None else {}),
+    }
+    return _write_results(_results(metadata, records, retrieval), out_dir, now)
+
+
+def _results(metadata: dict, records: list[Record], retrieval: dict | None) -> dict:
+    """A results file: metadata, aggregates, token totals, recall@k (if measured) and the run records."""
     aggregates = aggregate(records)
     results = {
-        "metadata": {
-            **_run_metadata(now),
-            "reply_model": reply_model,
-            "judge_model": judge_model_name,
-            "eval_runs": runs,
-            "dataset_sha256": hashlib.sha256(raw).hexdigest(),
-            **({"retrieval_sha256": _sha256(retrieval_set)} if index is not None else {}),
-        },
+        "metadata": metadata,
         **aggregates,
         "tokens": {
             "total": aggregates["overall"]["tokens"],
@@ -417,7 +484,47 @@ def run_eval(
     if retrieval is not None:
         results["retrieval"] = retrieval
     results["runs"] = records
-    return _write_results(results, out_dir, now)
+    return results
+
+
+def rejudge(
+    results_path: Path,
+    *,
+    judge_model: Any,
+    judge_model_name: str,
+    out_dir: Path = RESULTS_DIR,
+    now: datetime | None = None,
+) -> Path:
+    """Re-score the stored replies of a results file with the current Judges; no graph, no reply calls.
+
+    Each answered record is judged again on its stored inputs (Message, Intent, reply, Sources,
+    Evidence, Merchant, Handoff Brief, Plan, Today); `evidence_chars` / `evidence_truncated` are
+    recomputed with the current Evidence caps. Failed runs stay unjudged. Aggregates are recomputed and
+    a new results file is written, its metadata marked `rejudged_from` with the current Judge prompt hash.
+    """
+    now = now or datetime.now(UTC)
+    source = json.loads(Path(results_path).read_text(encoding="utf-8"))
+    records = source.get("runs", [])
+    if any(r["error"] is None and "evidence" not in r for r in records):
+        raise ValueError(f"{results_path}: records lack the stored Evidence (a run from before re-judging)")
+    privacy = LogPrivacy(key=secrets.token_bytes(32), messages="none")
+    rejudged = []
+    for r in records:
+        if r["error"] is None:
+            # The size and truncation under the current caps, which the Judges now apply.
+            r = {**r, **_evidence_size(r["evidence"]), "verdicts": _judge(judge_model, privacy, r)}
+        else:
+            r = {**r, "verdicts": {}}
+        rejudged.append(r)
+        print(f"[{r['index']:02d}.{r['run']}] {r['intent'] or r['error']}", file=sys.stderr)
+    metadata = {
+        **source.get("metadata", {}),
+        **_run_metadata(now),
+        "judge_model": judge_model_name,
+        "judge_prompt_sha256": judge_prompt_sha256(),
+        "rejudged_from": str(results_path),
+    }
+    return _write_results(_results(metadata, rejudged, source.get("retrieval")), out_dir, now)
 
 
 def run_retrieval(
@@ -428,7 +535,7 @@ def run_retrieval(
     out_dir: Path = RESULTS_DIR,
     now: datetime | None = None,
 ) -> Path:
-    """recall@4 only (no model): writes a results file with metadata and the `retrieval` section."""
+    """recall@k only (no model): writes a results file with metadata and the `retrieval` section."""
     now = now or datetime.now(UTC)
     results = {
         "metadata": {**_run_metadata(now), "retrieval_only": True, "retrieval_sha256": _sha256(retrieval_set)},
@@ -455,35 +562,32 @@ def _write_results(results: dict, out_dir: Path, now: datetime) -> Path:
 # --- Summary ---
 
 
-def _pct(rate: float | None) -> str:
-    return "-" if rate is None else f"{rate:.0%}"
-
-
 def _summary_row(name: str, stats: dict) -> str:
     judges = "  ".join(
         f"{judge_type} {j['mean']:.2f}/{j['min']:.2f}" for judge_type, j in sorted(stats["judges"].items())
     )
     return (
-        f"{name:<12} runs {stats['runs']:>3}  errors {stats['errors']:>2}  routing {_pct(stats['routing_pass_rate']):>4}"
-        f"  facts {_pct(stats['fact_pass_rate']):>4}  {judges}"
+        f"{name:<12} runs {stats['runs']:>3}  errors {stats['errors']:>2}  routing {pct(stats['routing_pass_rate']):>4}"
+        f"  facts {pct(stats['fact_pass_rate']):>4}  {judges}"
     )
 
 
 def _ms(value: float | None) -> str:
-    return "-" if value is None else f"{value:.0f}ms"
-
-
-def _num(value: float | None, fmt: str) -> str:
-    return "-" if value is None else format(value, fmt)
+    return NA if value is None else f"{value:.0f}ms"
 
 
 def _plan_accuracy_lines(results: dict) -> list[str]:
     accuracy = _plan_accuracy_of(results)
-    lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {_pct(accuracy['rate'])}"
-             f" (labelled scenarios, threshold ≥{PLAN_ACCURACY_MIN:.0%})"]
+    lines = [f"plan accuracy {accuracy['correct']}/{accuracy['runs']} = {pct(accuracy['rate'])}"
+             f" (labelled scenarios, agent sets only, threshold ≥{PLAN_ACCURACY_MIN:.0%})",
+             f"  with plan type {accuracy['plan_type_correct']}/{accuracy['runs']} = {pct(accuracy['plan_type_rate'])}"
+             " (agent sets and parallel/dependent)"]
     for sid, s in accuracy["scenarios"].items():
         message = results.get("per_scenario", {}).get(sid, {}).get("message", "")
-        lines.append(f"  {sid} {s['correct']}/{s['runs']} = {_pct(s['rate'])}  {message}")
+        lines.append(
+            f"  {sid} {s['correct']}/{s['runs']} = {pct(s['rate'])}"
+            f"  with type {s['plan_type_correct']}/{s['runs']} = {pct(s['plan_type_rate'])}  {message}"
+        )
     return lines
 
 
@@ -497,8 +601,8 @@ def _plan_type_lines(results: dict) -> list[str]:
     for plan_type in _ordered_plan_types(by_type):
         s = by_type[plan_type]
         lines.append(
-            f"{plan_type:<12} runs {s['runs']:>3}  coverage {_num(s['coverage_mean'], '.2f')}"
-            f"  facts {_pct(s['fact_pass_rate']):>4}  tokens {_num(s['tokens_mean'], '.0f')}"
+            f"{plan_type:<12} runs {s['runs']:>3}  coverage {num(s['coverage_mean'], '.2f')}"
+            f"  facts {pct(s['fact_pass_rate']):>4}  tokens {num(s['tokens_mean'], '.0f')}"
             f"  p50 {_ms(s['latency_p50'])}  p90 {_ms(s['latency_p90'])}"
         )
     return lines
@@ -508,8 +612,8 @@ def format_success_checks(checks: list[dict]) -> str:
     mark = {True: "PASS", False: "FAIL", None: "n/a"}
     lines = ["success thresholds"]
     for c in checks:
-        baseline = f" (baseline {_pct(c['baseline'])})" if "baseline" in c else ""
-        lines.append(f"  {mark[c['passed']]:<4} {c['name']:<20} {_pct(c['value']):>4}{baseline}  target {c['target']}")
+        baseline = f" (baseline {pct(c['baseline'])})" if "baseline" in c else ""
+        lines.append(f"  {mark[c['passed']]:<4} {c['name']:<20} {pct(c['value']):>4}{baseline}  target {c['target']}")
     return "\n".join(lines)
 
 
@@ -524,9 +628,9 @@ def format_summary(results: dict) -> str:
         lines.append("missing verdicts: " + ", ".join(f"{t} {n}" for t, n in missing.items()))
     lines += [
         "",
-        f"Mixed questions {mixed['mixed']}/{mixed['judged']} = {_pct(mixed['mixed_rate'])}"
+        f"Mixed questions {mixed['mixed']}/{mixed['judged']} = {pct(mixed['mixed_rate'])}"
         f" (threshold ≥{MIXED_RATE_THRESHOLD:.0%})",
-        f"incomplete      {mixed['incomplete']}/{mixed['mixed']} = {_pct(mixed['incomplete_rate'])}"
+        f"incomplete      {mixed['incomplete']}/{mixed['mixed']} = {pct(mixed['incomplete_rate'])}"
         f" (threshold ≥{INCOMPLETE_RATE_THRESHOLD:.0%})",
         f"multi-intent Router: {mixed['decision']}",
         f"labelled Mixed scenarios: coverage Judge agreed {labelled['agreed']}/{labelled['judged']}",
@@ -572,7 +676,7 @@ def _mixed_rates(mixed: dict) -> dict:
 
 
 def _tokens_per_run(results: dict) -> float:
-    return _rate(results["tokens"]["total"], results["overall"]["runs"])
+    return rate(results["tokens"]["total"], results["overall"]["runs"], 0)
 
 
 PLAN_TYPE_FIELDS = ("coverage_mean", "fact_pass_rate", "tokens_mean", "latency_p50", "latency_p90")
@@ -675,23 +779,35 @@ def format_comparison(results: dict, baseline: dict | None) -> str:
     return "\n".join(lines)
 
 
-def report(results_path: Path, *, baseline_path: Path = BASELINE, save_baseline: bool = False) -> str:
-    """Summary plus comparison against the baseline file; then optionally make this run the baseline."""
+def report(
+    results_path: Path,
+    *,
+    baseline_path: Path = BASELINE,
+    save_baseline: bool = False,
+    labels_path: Path | None = None,
+) -> str:
+    """Summary plus comparison against the baseline file; then optionally make this run the baseline.
+
+    With `labels_path` (human labels, `scripts/calibrate.py`), the `answer` Judge's agreement with the
+    labels is printed and kept in the results file as its `calibration` block.
+    """
     raw = results_path.read_text(encoding="utf-8")
     results = json.loads(raw)
+    if labels_path is not None:
+        results["calibration"] = calibration(results, labels_path)
+        raw = json.dumps(results, ensure_ascii=False, indent=2)
+        results_path.write_text(raw, encoding="utf-8")
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path.exists() else None
     text = format_summary(results) + "\n\n" + format_comparison(results, baseline)
     if "runs" in results:
         text += "\n\n" + format_success_checks(success_checks(results, baseline))
+    if labels_path is not None:
+        text += "\n\ncalibration\n" + format_agreement(results["calibration"])
     if save_baseline:
         baseline_path.parent.mkdir(parents=True, exist_ok=True)
         baseline_path.write_text(raw, encoding="utf-8")
-        text += f"\n\nbaseline saved: {_display(baseline_path)}"
+        text += f"\n\nbaseline saved: {display(baseline_path)}"
     return text
-
-
-def _display(path: Path) -> Path:
-    return path.relative_to(ROOT) if path.is_relative_to(ROOT) else path
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -701,16 +817,41 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(description="In-process eval runner")
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {_display(BASELINE)}")
-    modes.add_argument("--retrieval-only", action="store_true", help="only recall@4 on the Corpus index (no LLM key)")
+    modes.add_argument("--save-baseline", action="store_true", help=f"copy this run's results to {display(BASELINE)}")
+    modes.add_argument("--retrieval-only", action="store_true", help="only recall@k on the Corpus index (no LLM key)")
+    parser.add_argument(
+        "--rejudge", type=Path, metavar="RESULTS_FILE",
+        help="re-score the stored replies of a results file with the current Judges on JUDGE_MODEL (no graph)",
+    )
+    parser.add_argument(
+        "--labels", type=Path, nargs="?", const=LABELS, metavar="LABELS_FILE",
+        help=f"add the answer Judge's agreement with human labels (default {display(LABELS)})",
+    )
     args = parser.parse_args(argv)
+    if args.rejudge and args.retrieval_only:
+        parser.error("--rejudge and --retrieval-only are exclusive")
+    if args.labels and args.retrieval_only:
+        parser.error("--labels and --retrieval-only are exclusive")
 
     logging.basicConfig(level=logging.WARNING)
+    if args.rejudge:
+        logging.getLogger("app.events").setLevel(logging.ERROR)
+        settings = get_settings()
+        warn_if_judge_not_independent(settings)
+        path = rejudge(
+            args.rejudge,
+            judge_model=make_chat_model(settings, settings.judge_model),
+            judge_model_name=settings.judge_model,
+        )
+        print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
+        print(f"\nresults: {display(path)}")
+        return 0
+
     index = load_default_index()
     if args.retrieval_only:
         path = run_retrieval(index)
         print(format_retrieval(json.loads(path.read_text(encoding="utf-8"))["retrieval"]))
-        print(f"\nresults: {_display(path)}")
+        print(f"\nresults: {display(path)}")
         return 0
 
     logging.getLogger("app.events").setLevel(logging.ERROR)  # Judge lines: the results file has them
@@ -724,8 +865,8 @@ def main(argv: list[str] | None = None) -> int:
         judge_model_name=settings.judge_model,
         index=index,
     )
-    print(report(path, save_baseline=args.save_baseline))
-    print(f"\nresults: {_display(path)}")
+    print(report(path, save_baseline=args.save_baseline, labels_path=args.labels))
+    print(f"\nresults: {display(path)}")
     return 0
 
 

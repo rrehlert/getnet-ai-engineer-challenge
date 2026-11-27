@@ -70,7 +70,7 @@ def test_search_corpus_gives_all_chunks_to_the_model_but_only_relevant_pages_as_
 
     msg = search.invoke({"type": "tool_call", "id": "c1", "name": "search_corpus", "args": {"query": "pix"}})
 
-    assert index.queries == [("pix", 4)]
+    assert index.queries == [("pix", 6)]
     for h in PIX_HITS:
         assert h.chunk.text in msg.content
     assert msg.artifact == [
@@ -182,6 +182,15 @@ def test_prompt_includes_todays_date():
     assert "2026-10-30" in system.content
     assert update["sources"] == []
     assert update["steps"] == ["knowledge"]
+
+
+def test_the_request_date_in_the_state_wins_over_the_clock():
+    model = scripted(final("ok"))
+
+    knowledge_with(model)({"message": "x", "user_id": "u", "today": date(2026, 12, 24)})
+
+    system = model.seen[0][0].content
+    assert "2026-12-24 (Thursday)" in system and "2026-10-30" not in system
 
 
 def test_evidence_records_every_tool_output_in_order_including_chunks_below_threshold():
@@ -299,3 +308,32 @@ def test_a_corpus_only_prompt_says_findings_are_account_facts_and_to_search_befo
 
     assert "findings" in prompt and "always search the Corpus" in prompt
     assert "findings" not in build_prompt(TODAY)
+
+
+# Grounding rules (ticket 08). A scripted fake can't judge quality: these check the rules reach the model.
+
+
+def test_the_prompt_says_to_give_every_value_with_its_source_when_search_results_disagree():
+    from app.knowledge import build_prompt
+
+    for prompt in (build_prompt(TODAY), build_prompt(TODAY, anonymous=True), build_prompt(TODAY, corpus_only=True)):
+        assert "disagree on a figure" in prompt
+        assert "say that they differ" in prompt
+
+
+def test_the_prompt_says_to_give_only_procedure_steps_from_the_tools_and_never_generic_ones():
+    from app.knowledge import build_prompt
+
+    for prompt in (build_prompt(TODAY), build_prompt(TODAY, anonymous=True), build_prompt(TODAY, corpus_only=True)):
+        assert "only steps and menu paths that appear in the tool results" in prompt
+        assert "no procedure" in prompt and "point the Merchant to the page" in prompt
+        assert "never write generic steps" in prompt
+
+
+def test_the_prompt_says_yes_or_no_only_when_the_tools_state_it_and_comparisons_need_both_sides():
+    from app.knowledge import build_prompt
+
+    for prompt in (build_prompt(TODAY), build_prompt(TODAY, anonymous=True), build_prompt(TODAY, corpus_only=True)):
+        assert "yes or no only when the tool results state it" in prompt
+        assert "otherwise say what they do state" in prompt
+        assert "A comparison needs results for both sides" in prompt

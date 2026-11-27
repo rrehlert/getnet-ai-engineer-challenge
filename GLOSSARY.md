@@ -101,7 +101,7 @@ The set of Getnet web pages, saved as text, that the Knowledge Agent can search.
 _Avoid_: Knowledge base, dataset, documents
 
 **Chunk**:
-A short passage of a Corpus page, labelled with that page's title. It is the unit that retrieval returns.
+A short passage of a Corpus page, labelled with that page's title and, when it starts mid-section, the heading above it. It is the unit that retrieval returns.
 _Avoid_: Passage, snippet, document
 
 **Source**:
@@ -109,7 +109,7 @@ A page (URL and title) that a retrieval or web search tool actually returned and
 _Avoid_: Citation, reference, link
 
 **Evidence**:
-The tool output an Agent actually saw while answering a Message: the Chunks a search returned or the account data a tool returned. A Source names where something came from; Evidence is what it said. Judges rate replies against Evidence.
+The tool output an Agent actually saw while answering a Message: the Chunks a search returned or the account data a tool returned. A Source names where something came from; Evidence is what it said. Judges rate replies against Evidence. On a multi-step Plan each item carries the id of the Step that produced it.
 _Avoid_: Context, grounding, retrieved docs
 
 ## Merchant account
@@ -129,7 +129,7 @@ The aspect an LLM judge rates after a reply is sent. `route` asks whether the In
 _Avoid_: Judge kind, eval category
 
 **Judge Score**:
-A 0–1 rating of one Message under one Judge Type. A score below 0.7 is flagged.
+A 0–1 rating of one Message under one Judge Type. A score below 0.7 is flagged. The `answer` Judge Score of a claim-shaped reply is computed from the Judge's claim checklist (share of supported claims, minus 0.5 per unsupported major claim), not given by the Judge.
 _Avoid_: Eval score, rating, confidence
 
 **Mixed question**:

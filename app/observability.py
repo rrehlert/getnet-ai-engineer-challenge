@@ -104,6 +104,8 @@ def log_request(
             "conversation_id": _canonical_uuid(conversation_id), **privacy.text_fields(message=message),
             "plan": logged_plan, "plan_type": result.get("plan_type") or (plan_type(plan) if plan else None),
             "replanned": bool(result.get("replanned", False)),
+            # Support facts the Synthesizer's reply left out (a signal only); null without a synthesized reply.
+            "synth_dropped_facts": result.get("synth_dropped_facts"),
         },
         trace_id=trace_id,
         user_ref=ANONYMOUS if user_id is None else privacy.user_ref(user_id),

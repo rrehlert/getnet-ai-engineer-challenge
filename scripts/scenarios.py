@@ -19,8 +19,12 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal, get_args
 
 Fact = list[str]  # accepted alternatives; the fact passes if any appears in the reply
+# The `plan_type` a Mixed scenario may be labelled with (`plan_type_of` also gives `single`).
+LabelledPlanType = Literal["parallel", "dependent"]
+LABELLED_PLAN_TYPES = frozenset(get_args(LabelledPlanType))
 
 
 @dataclass(frozen=True)
@@ -31,6 +35,7 @@ class Scenario:
     facts: list[Fact] = field(default_factory=list)
     intents_needed: list[str] = field(default_factory=list)  # Mixed question: ≥2 Intents
     agent: str | None = None  # expected `agent` in the reply (e.g. escalator); None: not checked
+    plan_type: LabelledPlanType | None = None  # Mixed only: expected Plan shape, `parallel` or `dependent`; None: not checked
 
 
 @dataclass(frozen=True)
@@ -132,8 +137,13 @@ def parse_scenario(raw: dict, where: str) -> Scenario:
     agent = raw.get("agent")
     if agent is not None and agent not in AGENTS:
         raise DatasetError(f"{where}: agent must be one of {sorted(AGENTS)}, got {agent!r}")
+    plan_type = raw.get("plan_type")
+    if plan_type is not None and (plan_type not in LABELLED_PLAN_TYPES or not needed):
+        raise DatasetError(f"{where}: plan_type must be one of {sorted(LABELLED_PLAN_TYPES)}, on a scenario with intents_needed")
     facts = [_fact(f, where) for f in raw.get("facts", [])]
-    return Scenario(message, user_id, intent, facts=facts, intents_needed=list(needed), agent=agent)
+    return Scenario(
+        message, user_id, intent, facts=facts, intents_needed=list(needed), agent=agent, plan_type=plan_type
+    )
 
 
 def load_scenarios(path: Path = DATASET) -> list[Scenario]:

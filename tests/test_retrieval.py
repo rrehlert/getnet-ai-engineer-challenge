@@ -48,10 +48,21 @@ def fake_index() -> FakeIndex:
     )
 
 
-def test_recall_at_4_is_share_of_questions_with_an_expected_page_in_the_top_4_chunks():
+def test_recall_is_measured_at_the_k_the_knowledge_agent_searches_with():
     index = fake_index()
 
     result = recall_at_k(QUESTIONS, index)
+
+    assert TOP_K == 6
+    assert result["k"] == 6
+    assert [k for _, k in index.calls] == [6, 6, 6]
+    assert result["hits"] == 3  # WIFI, 5th, is in the top 6
+
+
+def test_recall_at_4_is_share_of_questions_with_an_expected_page_in_the_top_4_chunks():
+    index = fake_index()
+
+    result = recall_at_k(QUESTIONS, index, k=4)
 
     assert result["k"] == 4
     assert result["questions"] == 3
@@ -61,7 +72,7 @@ def test_recall_at_4_is_share_of_questions_with_an_expected_page_in_the_top_4_ch
 
 
 def test_misses_list_the_urls_that_came_back():
-    result = recall_at_k(QUESTIONS, fake_index())
+    result = recall_at_k(QUESTIONS, fake_index(), k=4)
 
     assert result["misses"] == [
         {
@@ -73,7 +84,7 @@ def test_misses_list_the_urls_that_came_back():
 
 
 def test_printed_summary_shows_recall_and_each_miss():
-    text = format_retrieval(recall_at_k(QUESTIONS, fake_index()))
+    text = format_retrieval(recall_at_k(QUESTIONS, fake_index(), k=4))
 
     assert "recall@4 2/3 = 67%" in text
     assert "Como configurar o Wi-Fi da maquininha?" in text
@@ -86,7 +97,7 @@ def test_no_misses_prints_none():
 
     text = format_retrieval(recall_at_k(QUESTIONS[:1], index))
 
-    assert "recall@4 1/1 = 100%" in text
+    assert "recall@6 1/1 = 100%" in text
     assert "misses: none" in text
 
 
@@ -146,10 +157,10 @@ def test_results_file_gains_a_retrieval_section(tmp_path):
     _, results = run_eval_with(tmp_path, index=index)
 
     retrieval = results["retrieval"]
-    assert retrieval["k"] == 4 and retrieval["questions"] == len(load_retrieval())
+    assert retrieval["k"] == 6 and retrieval["questions"] == len(load_retrieval())
     assert 0 < retrieval["hits"] < retrieval["questions"]
     assert {"question", "expected", "returned"} <= set(retrieval["misses"][0])
-    assert "recall@4" in format_summary(results)
+    assert "recall@6" in format_summary(results)
 
 
 def test_retrieval_only_writes_metadata_and_retrieval_without_any_model(tmp_path):
