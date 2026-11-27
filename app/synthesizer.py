@@ -33,6 +33,8 @@ Rules:
 - A Customer Support part may list "Account hints" from the Merchant's records. Keep every hint
   that applies to the Message, in the Merchant's language, even if the specialist's answer left it
   out or another part says no procedure was found (e.g. "ask the customer for another card or Pix").
+  Each hint starts with the record it belongs to (a terminal, or a sale's method, amount, date and time):
+  it applies only to the record named; never attach it to another sale or terminal.
 - If an answer gives values that differ (e.g. two exchange rates), keep them all with their sources
   and say they differ; don't pick one.
 - Add no procedure steps or menu paths: keep each menu path as the part that gave it.
@@ -78,8 +80,9 @@ def format_hints(result: StepResult) -> str:
 
 
 def account_hints(result: StepResult) -> list[str]:
-    """The `hint` / `troubleshooting_hints` texts in a Step's tool output, once each, in order.
-    The Support Agent's answer may shorten or drop them; the Synthesizer gets them as written."""
+    """The `hint` / `troubleshooting_hints` texts in a Step's tool output, each prefixed with the
+    record it belongs to, once each, in order. The Support Agent's answer may shorten or drop them;
+    the Synthesizer gets them as written."""
     hints: list[str] = []
     for evidence in result["evidence"]:
         try:
@@ -91,8 +94,21 @@ def account_hints(result: StepResult) -> list[str]:
                 continue
             found = record.get("troubleshooting_hints") or []
             found = [*found, record["hint"]] if record.get("hint") else found
-            hints += [h for h in found if isinstance(h, str) and h not in hints]
+            label = record_label(record)
+            hints += [h for h in (f"{label}: {t}" for t in found if isinstance(t, str)) if h not in hints]
     return hints
+
+
+def record_label(record: dict) -> str:
+    """Which record a hint belongs to: a terminal by nickname and status, a sale by method, amount,
+    status, date, time and decline code."""
+    if record.get("nickname"):
+        return f"{record['nickname']} ({record.get('status', '')})"
+    sale = " ".join(str(record[k]) for k in ("payment_method", "amount") if record.get(k) is not None)
+    sale = sale.replace(f" {record.get('amount')}", f" R$ {record.get('amount')}") if record.get("amount") is not None else sale
+    when = " ".join(str(record[k]) for k in ("status", "date", "time") if record.get(k))
+    code = f" (code {record['decline_code']})" if record.get("decline_code") else ""
+    return f"{sale} {when}{code}".strip()
 
 
 HANDED_OVER = "(handed over to a person: a transfer message follows your reply)"
