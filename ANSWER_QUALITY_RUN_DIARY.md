@@ -132,3 +132,44 @@ Known limitations, recorded rather than ticketed (Judge refinements, not needed 
    That gives old- vs new-Judge κ on the same labels, and the "old replies × new Judge" cell. Records there carry no Step id, so per-Step grouping won't apply to them.
 3. Full eval on `answer-quality`, live checks from tickets 07, 08 and 11, then a new baseline. Ticket 06 is kept only if κ doesn't drop.
 4. The next run warns that the dataset hash (scenario 25), the retrieval hash and the Judge prompt hash all differ. That's expected.
+
+## Session 8 — 2026-11-27: ticket 10 (re-run, baseline)
+
+The full eval ran on `ed01f94` (`answer-quality`, all tickets merged), with the same models, 3 runs × 25 scenarios = 75 runs, 0 errors and 432,306 tokens. It produced `evals/results/20261127T195831Z.json`, which is now `evals/baseline.json` (`16ae398`). The results file's `calibration` block was dropped from the baseline, because the labels belong to the old replies.
+
+| # | Threshold | Result | |
+|---|---|---|---|
+| 1 | False-fail ≤20% and below the old Judge; Spearman ≥0.4 | 13% vs 42%; 0.50 | PASS |
+| 2 | `answer` mean ≥0.70 | 0.91 | PASS |
+| 3 | Dependent facts ≥75% | 2/6 = 33% | **FAIL** |
+| 4 | Overall facts ≥82% | 76% | **FAIL** |
+| 5 | recall@6 14/14 | 14/14 | PASS |
+| 6 | Single-Step routing 100% | 100% | PASS |
+| 7 | Mixed incomplete ≤40% | 10/19 = 53% | **FAIL** |
+| 8 | Plan accuracy (sets) ≥90% | 21/21; with plan type 21/21 | PASS |
+
+`answer` mean, 2×2 (the old replies come from the `df264a8` run):
+
+| | Old replies | New replies |
+|---|---|---|
+| Old Judge | 0.51 | – |
+| New Judge | 0.86 | 0.91 |
+
+The Judge gives +0.35; the reply changes give +0.05.
+
+**Failures, stated plainly:**
+- **Crediário (`8808137a`) 0/3:** the reply says it can't confirm. "Até 48x" is in `corpus/crediario.md` but isn't retrieved, and the question isn't in `evals/retrieval.json`, so recall@6 14/14 doesn't cover it.
+- **Wi-Fi + offline (`ef54618a`) 0/3, "2.4 GHz" dropped:** ticket 11 made this Plan parallel (as intended, plan type 3/3). The 2.4 GHz hint is in Support's terminal record, and the Synthesizer drops it. Ticket 07's rule didn't hold.
+- **Dependent (`5ab422c7`, `1bfb6e3d`) 2/6:** "another card" or "2.4 GHz"/"offline" is dropped. That's only 6 runs, so the rate is noisy, but it's no better than the orchestration run's 55%.
+- **Mixed incomplete 53%:**
+  - Scenario 25 (`997308cc`, new) is escalated 3/3, because Support hands the dispute to a person. The `coverage` Judge counts the transfer as unanswered (known limitation).
+  - The Pix fee (`8f86656b`) is 3/3: the Corpus only says Get Conta Pix is free.
+  - The advance fee/timing (`451de505`) is 2/3.
+  - Without scenario 25 the rate is 7/16 = 44%; that's a different denominator, and the threshold was fixed on all scenarios.
+- **The baseline moved** (old `ad0769b` → `ed01f94`): future deltas are against this run.
+
+Not done in the hour available: fixing the failed items. They're the next candidates:
+- Synthesizer fact retention: the drops are the main cause of thresholds 3 and 4.
+- A crediário retrieval case.
+- Escalated Steps in the `coverage` rubric.
+- The Judge gaps listed under Calibration.

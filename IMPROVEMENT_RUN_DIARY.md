@@ -45,6 +45,7 @@ Decisions adopted at the start:
 | 5 | 2026-11-12 16:10:45 | 18:54:35 | 1h51m59s (pause 17:23:09–18:15:00) | 5h17m13s | `improve-s5-start`, `improve-s5-stop` |
 | 6 | 2026-11-25 16:07:39 | 19:16:46 | 2h38m35s (pause 17:40:44–18:11:16) | 7h55m48s | `improve-s6-start`, `improve-s6-stop` |
 | 7 | 2026-11-26 16:03:52 | 16:47:46 | 43m54s | 8h39m42s | `improve-s7-start`, `improve-s7-stop` |
+| 8 | 2026-11-27 16:58:04 | 17:14:54 | 16m50s | 8h56m32s | `improve-s8-start`, `improve-s8-stop` |
 
 ## Checkpoints
 
@@ -74,6 +75,7 @@ Decisions adopted at the start:
 | `improve+480m` | `75010bb` | 8h00m | Session 7 start; `answer-quality` tickets being written (first commit 16:14:52) |
 | `improve+510m` | `66221df` | 8h30m | `answer-quality` 01, 02, 04–09, 11 merged (632 tests); code review under way |
 | `improve-s7-stop` | `0df0d56` | 8h40m | Code review fixes merged (648 tests). 03 (human labels) and 10 (re-run) open; no eval run |
+| `improve-s8-stop` | `16ae398` | 8h57m | Ticket 10: full eval, new baseline. 5/8 thresholds pass; dependent facts, overall facts and Mixed incomplete fail |
 
 ## Sessions
 
@@ -414,3 +416,17 @@ Feature log (findings, decisions, deferred items, open questions): [`ANSWER_QUAL
 - Rule breach, recorded: commit `2fcc4d2` (ticket 09) puts README changes in the same commit as code. It was not rewritten (no rebase/amend rule).
 
 Off the clock: both diaries, spec status, ticket 03/10 notes, worktree cleanup. `answer-quality` is **not** merged into `main` (waits for the human review).
+
+### Session 8 — 2026-11-27: answer-quality ticket 10 (re-run, baseline)
+
+Off the clock, before it started: calibration labelling (ticket 03; `0a9ad00` rubric, `18446a6` labels), the old-Judge report, the `--rejudge` of the old replies and the triage thresholds (`ed01f94`, dated, before the run).
+
+| Time | Commit | What |
+|---|---|---|
+| 16:58:04 | `ed01f94` | Clock start (tag `improve-s8-start`); 648 tests green; recall@6 14/14 |
+| ~17:13 | — | Full eval done: 75 runs, 0 errors, 432k tokens (`evals/results/20261127T195831Z.json`) |
+| 17:14:54 | `16ae398` | New baseline committed. **Clock stop** (tag `improve-s8-stop`) |
+
+Results, the failed thresholds and their causes: [`ANSWER_QUALITY_RUN_DIARY.md`](ANSWER_QUALITY_RUN_DIARY.md) and the README "Answer-quality run".
+
+Off the clock: README (`dbf0de5`), both diaries, ticket 10, spec status. `answer-quality` is **not** merged into `main` (waits for the human).
