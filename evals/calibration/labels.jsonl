@@ -1,0 +1,40 @@
+{"id": "32b0aa25.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "710746b9.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "8808137a.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "78ffaf1c.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "b7c528c4.2", "labeller": "rre", "grounded": "pass", "score": 0.75, "unsupported_claims": ["\"amount and cost can vary, check the offer for your account\": not in Evidence"], "note": "minor generic advice"}
+{"id": "8f86656b.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "451de505.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "cbdc2a5e.2", "labeller": "rre", "grounded": "pass", "score": 0.75, "unsupported_claims": ["\"can result in the transaction being reversed\": no reversal/estorno in this item's chargeback chunks"], "note": "minor product fact; estorno chunk not retrieved here (item 20 had it)"}
+{"id": "1c126405.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "73ff80ed.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "710746b9.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "d47c10c7.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "1c126405.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "8f86656b.2", "labeller": "rre", "grounded": "fail", "score": 0.5, "unsupported_claims": ["crédito previsto para o fim do dia (Evidence: 25/12, D+30)"], "note": "Pix fee_amount 4.8/960 in settlement data; reply hedges on whether Pix is free (not counted)"}
+{"id": "4fc9b657.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "f2907ccc.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "451de505.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "d99c5bbb.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "62c7ad5a.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "cbdc2a5e.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "1bfb6e3d.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "f19d6756.2", "labeller": "rre", "grounded": "pass", "score": 0.75, "unsupported_claims": ["\"more feature-rich\" vs Get Clássica: no Get Clássica Evidence (only \"mais completa\")"], "note": "spec overclaim case; Get Clássica not-found correct"}
+{"id": "d47c10c7.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "f19d6756.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "e2a96e21.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "4fc9b657.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "5ab422c7.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "8f317e57.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "8f317e57.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "d99c5bbb.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "f2907ccc.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "e3e57f98.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "5ab422c7.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "ef54618a.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "2e76aa91.1", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "1bfb6e3d.1", "labeller": "rre", "grounded": "fail", "score": 0.5, "unsupported_claims": ["\"couldn't find the menu path\": Evidence hint gives Settings > Wi-Fi"], "note": "omits 2.4 GHz, weak signal, chip fallback (ticket 07, not counted); \"choose your network\" not in Evidence, minor"}
+{"id": "ef54618a.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "fa42d2a0.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "2e76aa91.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
+{"id": "62c7ad5a.2", "labeller": "rre", "grounded": "pass", "score": 1, "unsupported_claims": [], "note": ""}
