@@ -632,27 +632,28 @@ Judge columns are mean Judge Scores.
 - Overall facts 78% (−4pp: support −9pp from the two new dependent scenarios, knowledge +8pp); `answer` 0.55 (+0.11), `coverage` 0.88 (+0.06). Tokens 370,828.
 - A multi-step reply costs about 2–2.5× the tokens of a single one; a dependent one is serial and the slowest. Details, live-check traces and the weak spots: [`ORCHESTRATION_RUN_DIARY.md`](ORCHESTRATION_RUN_DIARY.md).
 
-**Answer-quality run** (`ed01f94`, same models, 3 runs × 25 scenarios = 75 runs, 0 errors). This run is now the committed baseline. Thresholds were fixed on 2026-11-27, before the run; the first one was restated after the calibration, see [`ANSWER_QUALITY_RUN_DIARY.md`](ANSWER_QUALITY_RUN_DIARY.md).
+**Answer-quality run.** Same models, 3 runs × 25 scenarios = 75 runs per eval, 0 errors. The thresholds were fixed on 2026-11-27, before the first eval; the first one was restated after the calibration, see [`ANSWER_QUALITY_RUN_DIARY.md`](ANSWER_QUALITY_RUN_DIARY.md). Three evals were run, and all are recorded:
+1. `ed01f94`, all tickets: 5/8 pass. The reply dropped Support hints ("2.4 GHz", "another card").
+2. `e0da8b0`, the Synthesizer gets the Support Steps' account hints verbatim. The drops were fixed, but an unlabelled transaction hint was attached to the wrong sale.
+3. `0669757`, each hint labelled with its record: **7/8 pass**. This run is the committed baseline.
 
-| Threshold | Result | Target | |
-|---|---|---|---|
-| Judge vs human (40 labels, old replies) | false-fail 13% (old Judge 42%), Spearman 0.50 | ≤20% and below the old Judge; ≥0.4 | PASS |
-| `answer` mean | 0.91 (baseline 0.44) | ≥0.70 | PASS |
-| Dependent facts | 2/6 = 33% | ≥75% | **FAIL** |
-| Overall facts | 76% | ≥82% | **FAIL** |
-| recall@6 | 14/14 | 14/14 | PASS |
-| Single-Step routing | 100% | 100% | PASS |
-| Mixed incomplete | 10/19 = 53% | ≤40% | **FAIL** |
-| Plan accuracy (Step sets; with plan type) | 21/21 = 100% (21/21) | ≥90% | PASS |
+| Threshold | Run 1 | Run 2 | **Run 3** | Target | |
+|---|---|---|---|---|---|
+| Judge vs human (40 labels, old replies) | false-fail 13% (old Judge 42%), Spearman 0.50 | | | ≤20% and below the old Judge; ≥0.4 | PASS |
+| `answer` mean | 0.91 | 0.79 | **0.91** (baseline 0.44) | ≥0.70 | PASS |
+| Dependent facts | 2/6 | 6/6 | **6/6** | ≥75% | PASS |
+| Overall facts | 76% | 82% | **91%** | ≥82% | PASS |
+| recall@6 | 14/14 | 14/14 | **14/14** | 14/14 | PASS |
+| Single-Step routing | 100% | 100% | **100%** | 100% | PASS |
+| Mixed incomplete | 10/19 = 53% | 9/18 = 50% | **10/18 = 56%** | ≤40% | **FAIL** |
+| Plan accuracy (Step sets) | 21/21 | 20/21 | **21/21** (with plan type 21/21) | ≥90% | PASS |
 
 Old vs new Judge, and old vs new replies (`answer` mean). The old replies are the `df264a8` run, scored by both Judges:
 
-| | Old replies (`df264a8`) | New replies (`ed01f94`) |
+| | Old replies (`df264a8`) | New replies (run 3) |
 |---|---|---|
 | Old Judge | 0.51 | – (the old Judge is not re-run) |
 | New Judge | 0.86 | 0.91 |
-
-So almost all of the `answer` gain comes from the Judge (+0.35); the reply changes add +0.05.
 
 Calibration on 40 human-labelled items (`evals/calibration/`; 38 pass / 2 fail):
 
@@ -663,11 +664,14 @@ Calibration on 40 human-labelled items (`evals/calibration/`; 38 pass / 2 fail):
 
 κ stays low because there are only 2 human fails, so a single miss moves it a lot.
 
-What failed, plainly:
-- **Facts:** crediário 0/3: the reply says "can't confirm"; "até 48x" is in the Corpus but not retrieved. The Wi-Fi question (`ef54618a`) is now planned in parallel (ticket 11), so the reply drops the 2.4 GHz hint from the terminal record: 0/3. The two dependent scenarios drop "another card" or "2.4 GHz" in 4 of 6 runs. The Synthesizer rule (ticket 07) didn't fix these drops.
-- **Mixed incomplete:** the new scenario 25, "dispute this chargeback for me, and how does Pix work?", is escalated in all 3 runs, and the `coverage` Judge counts the transfer as unanswered. The Pix fee (`8f86656b`, 3/3) has no published rate in the Corpus beyond Get Conta, so the reply can't give one. Advance fee/timing (`451de505`) is 2/3. Without scenario 25: 7/16 = 44%.
-- Dependent Plans now run on only 2 scenarios (6 runs), so that rate moves a lot from one run to the next.
-- Tokens: 432,306 (5,764 per run).
+What still fails, plainly:
+- **Mixed incomplete 56%.** These are questions the Corpus or the bot can't fully answer, not dropped facts:
+  - The Pix fee (`8f86656b`, 3/3): only Get Conta Pix is documented as free.
+  - The advance fee/timing (`451de505`, 3/3).
+  - Scenario 25, "dispute this chargeback for me, and how does Pix work?" (3/3): Support hands the dispute to a person, and the `coverage` Judge counts the transfer as unanswered.
+  - `5ab422c7`: 1/3.
+- Between runs 1 and 3, single-Step facts moved 85% → 74% → 85% with no change to single-Step code. The noise is about ±10pp.
+- Tokens: about 440k per eval (5,870 per run).
 
 ### Retrieval tuning
 
@@ -832,8 +836,8 @@ The README (`11`, `12`) and the video came after the timebox.
   - `route` and `coverage` are not calibrated.
 - ~~**Semantic quality:** Judge Scores existed only as single log lines, with no aggregate, baseline or repeated runs.~~ **Closed** in the improvement run by the [eval runner](#eval-runner): aggregate Judge Scores per Intent, a committed baseline with deltas, the `coverage` Judge and recall@4.
 - ~~**Multi-intent Router:** justified but not built.~~ **Built** as Plans ([orchestration](#overview), [ADR 0007](docs/adr/0007-planned-graph-with-bounded-replan.md)): Mixed incomplete 92% → 40%. Remaining:
-  - The Router over-uses `depends_on`: Mixed questions that could run in parallel ("why is Caixa 1 offline, and how do I set up Wi-Fi?", deposits + receivables advance) often get a dependent Plan, so they run serially (slower) and the route Judge scores them low. The Router prompt rule was narrowed (dependent only when the Knowledge answer changes with Support's findings, with few-shot pairs) and plan accuracy now also checks the plan type. Re-measured (answer-quality run): with plan type 21/21. But the Wi-Fi question now runs in parallel, so Knowledge no longer sees the 2.4 GHz hint and the reply drops it.
-  - Dependent replies drop facts: the Synthesizer sometimes leaves out account details from Support ("offline", "2.4 GHz") or the fix hint ("another card"); dependent facts 55%. Prompt rule and a `synth_dropped_facts` count added (answer-quality ticket 07). Re-measured: not fixed, dependent facts 2/6.
+  - The Router over-uses `depends_on`: Mixed questions that could run in parallel ("why is Caixa 1 offline, and how do I set up Wi-Fi?", deposits + receivables advance) often get a dependent Plan, so they run serially (slower) and the route Judge scores them low. The Router prompt rule was narrowed (dependent only when the Knowledge answer changes with Support's findings, with few-shot pairs) and plan accuracy now also checks the plan type. Re-measured (answer-quality run): with plan type 21/21. The Wi-Fi question now runs in parallel; the 2.4 GHz hint reaches the reply through the account hints (facts 3/3).
+  - Dependent replies drop facts: the Synthesizer sometimes leaves out account details from Support ("offline", "2.4 GHz") or the fix hint ("another card"); dependent facts 55%. Prompt rule and a `synth_dropped_facts` count added (answer-quality ticket 07). Re-measured: not fixed by the prompt rule (dependent facts 2/6). **Fixed** by passing the Support Steps' account hints to the Synthesizer verbatim, each labelled with its record: dependent facts 6/6.
   - Occasionally (1 in 5 live) a Message with an action request plus a product question ("dispute this chargeback for me, and how does Pix work?") is planned as `unsupported`, dropping the product part. The Router prompt now sends action requests to Support (with this example) and the Message is a labelled scenario. Re-measured: planned correctly 3/3, but Support escalates the dispute, and the `coverage` Judge counts the transfer as unanswered.
   - On an escalated Step the Synthesizer writes "I couldn't find…" before the transfer message. The prompt now shows that Step as handed over, with a rule not to call it unanswered (ticket 07); not yet checked live.
   - The Synthesizer, Critic and Replan fall back on model errors instead of returning 503, so a provider outage there degrades the reply silently (logged).
