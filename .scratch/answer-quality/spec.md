@@ -1,6 +1,6 @@
 # Spec: Answer quality (Judge calibration + reply fixes)
 
-Status: needs-triage (implemented 2026-11-26, session 7: tickets 01, 02, 04–09, 11 done on `answer-quality`; 03 human labels and 10 re-run open; thresholds not fixed yet)
+Status: needs-triage (implemented 2026-11-26, session 7: tickets 01, 02, 04–09, 11 done on `answer-quality`; 03 human labels done 2026-11-27; 10 re-run open; thresholds not fixed yet)
 
 Vocabulary: `GLOSSARY.md` (Judge, Judge Type, Judge Score, Evidence, Plan, Step, Synthesizer). Decisions: `docs/adr/0007`. Builds on: eval runner (`scripts/eval.py`), orchestration run `16fb291` (`evals/results/20261125T214947Z.json`).
 Origin: external review 8.4 (`private/rrehlert_getnet_ai_engineer_challenge_8.4.md`), gap 3 "Semantic Quality impede 9+" and gap 4 "Judge não possui human calibration".
