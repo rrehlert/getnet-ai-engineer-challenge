@@ -180,9 +180,11 @@ TERMINAL_EVIDENCE = {"tool": "get_terminal_status", "step": 1, "content": (
     '["Move the terminal closer to the router; it only supports 2.4 GHz Wi-Fi networks.", '
     '"Charge the battery and restart the terminal."]}, {"nickname": "Caixa 2", "troubleshooting_hints": []}]}')}
 DECLINE_EVIDENCE = {"tool": "get_recent_transactions", "step": 1, "content": (
-    '{"records": [{"status": "declined", "hint": "Issuer decision, not a terminal problem: ask the customer for '
-    'another card or Pix."}, {"status": "declined", "hint": "Issuer decision, not a terminal problem: ask the '
-    'customer for another card or Pix."}, {"status": "approved"}]}')}
+    '{"records": [{"date": "2026-11-26", "time": "08:57", "payment_method": "debit", "amount": 24.8, '
+    '"status": "declined", "decline_code": "51", "hint": "Issuer decision, not a terminal problem: ask the '
+    'customer for another card or Pix."}, {"date": "2026-11-25", "time": "16:05", "payment_method": "credit (1x)", '
+    '"amount": 127.0, "status": "declined", "decline_code": "54", "hint": "The card is past its expiry date."}, '
+    '{"status": "approved"}]}')}
 
 
 def with_support_evidence(*evidence, escalated=""):
@@ -190,16 +192,18 @@ def with_support_evidence(*evidence, escalated=""):
     return {**STATE, "step_results": {**STATE["step_results"], 1: support}}
 
 
-def test_account_hints_come_from_the_support_tool_output_once_each_in_order():
+def test_account_hints_come_from_the_support_tool_output_labelled_with_their_record():
     from app.synthesizer import account_hints
 
     result = with_support_evidence(TERMINAL_EVIDENCE, DECLINE_EVIDENCE,
                                    {"tool": "search_corpus", "content": "not json"})["step_results"][1]
 
     assert account_hints(result) == [
-        "Move the terminal closer to the router; it only supports 2.4 GHz Wi-Fi networks.",
-        "Charge the battery and restart the terminal.",
-        "Issuer decision, not a terminal problem: ask the customer for another card or Pix.",
+        "Caixa 1 (offline): Move the terminal closer to the router; it only supports 2.4 GHz Wi-Fi networks.",
+        "Caixa 1 (offline): Charge the battery and restart the terminal.",
+        "debit R$ 24.8 declined 2026-11-26 08:57 (code 51): Issuer decision, not a terminal problem: "
+        "ask the customer for another card or Pix.",
+        "credit (1x) R$ 127.0 declined 2026-11-25 16:05 (code 54): The card is past its expiry date.",
     ]
 
 
@@ -213,6 +217,7 @@ def test_the_prompt_lists_the_support_part_account_hints_verbatim_and_says_to_ke
     assert "it only supports 2.4 GHz Wi-Fi networks." in part_1
     assert "Account hints" in part_1
     assert "account hints" in text[:text.index("The parts and their answers")].lower()
+    assert "only to the record" in text
 
 
 def test_no_hints_line_for_a_knowledge_part_an_escalated_support_part_or_no_hints():
