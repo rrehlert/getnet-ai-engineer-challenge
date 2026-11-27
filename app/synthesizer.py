@@ -6,6 +6,7 @@ job: the graph's Synthesizer node takes them from every Step. A model error or a
 empty reply gives `answer` "", and the node joins the Step answers instead.
 """
 
+import json
 import logging
 import re
 
@@ -22,13 +23,16 @@ The Merchant's latest Message was split into parts, and each part was answered s
 by a specialist. Write ONE reply to the Merchant from those answers.
 
 Rules:
-- Use only what the answers below say. Add no facts of your own: no amounts, dates, codes,
-  steps, product details or links that aren't in the answers.
+- Use only what the answers below say (and their account hints). Add no facts of your own: no amounts,
+  dates, codes, steps, product details or links that aren't there.
 - Keep every useful detail of each answer, in a natural order; don't repeat greetings or sign-offs.
 - Keep every concrete fact from the Customer Support part (amounts, dates, statuses, signal,
   battery, codes, hints). Shorten wording, never drop facts. Put the Merchant-specific
   diagnosis before the general procedure, and adapt the procedure to it
   (e.g. "your machine only supports 2.4 GHz").
+- A Customer Support part may list "Account hints" from the Merchant's records. Keep every hint
+  that applies to the Message, in the Merchant's language, even if the specialist's answer left it
+  out or another part says no procedure was found (e.g. "ask the customer for another card or Pix").
 - If an answer gives values that differ (e.g. two exchange rates), keep them all with their sources
   and say they differ; don't pick one.
 - Add no procedure steps or menu paths: keep each menu path as the part that gave it.
@@ -58,11 +62,37 @@ def system_prompt(state: GraphState) -> str:
 
 
 def format_parts(state: GraphState) -> str:
-    """Each Step's sub-question and answer, in Step order."""
+    """Each Step's sub-question and answer, in Step order; a Support Step adds its account hints."""
     return "\n\n".join(
-        f"Part {step_id} ({r['agent']}): {r['sub_question']}\nAnswer: {part_answer(r)}"
+        f"Part {step_id} ({r['agent']}): {r['sub_question']}\nAnswer: {part_answer(r)}{format_hints(r)}"
         for step_id, r in ordered_results(state)
     )
+
+
+def format_hints(result: StepResult) -> str:
+    """The account hints of a (not escalated) Support Step, one per line; "" when there are none."""
+    if result["agent"] != "support" or result["escalation_reason"]:
+        return ""
+    hints = account_hints(result)
+    return "\nAccount hints:\n" + "\n".join(f"- {h}" for h in hints) if hints else ""
+
+
+def account_hints(result: StepResult) -> list[str]:
+    """The `hint` / `troubleshooting_hints` texts in a Step's tool output, once each, in order.
+    The Support Agent's answer may shorten or drop them; the Synthesizer gets them as written."""
+    hints: list[str] = []
+    for evidence in result["evidence"]:
+        try:
+            records = json.loads(evidence["content"]).get("records") or []
+        except (ValueError, AttributeError):
+            continue
+        for record in records:
+            if not isinstance(record, dict):
+                continue
+            found = record.get("troubleshooting_hints") or []
+            found = [*found, record["hint"]] if record.get("hint") else found
+            hints += [h for h in found if isinstance(h, str) and h not in hints]
+    return hints
 
 
 HANDED_OVER = "(handed over to a person: a transfer message follows your reply)"

@@ -173,3 +173,55 @@ def test_the_prompt_keeps_differing_values_hedges_and_procedure_steps_as_the_ans
     assert "keep each menu path as the part that gave it" in text
     assert "don't turn it into a yes or no" in text
     assert "a comparison" in text and "one side" in text
+
+
+TERMINAL_EVIDENCE = {"tool": "get_terminal_status", "step": 1, "content": (
+    '{"currency": "BRL", "records": [{"nickname": "Caixa 1", "status": "offline", "troubleshooting_hints": '
+    '["Move the terminal closer to the router; it only supports 2.4 GHz Wi-Fi networks.", '
+    '"Charge the battery and restart the terminal."]}, {"nickname": "Caixa 2", "troubleshooting_hints": []}]}')}
+DECLINE_EVIDENCE = {"tool": "get_recent_transactions", "step": 1, "content": (
+    '{"records": [{"status": "declined", "hint": "Issuer decision, not a terminal problem: ask the customer for '
+    'another card or Pix."}, {"status": "declined", "hint": "Issuer decision, not a terminal problem: ask the '
+    'customer for another card or Pix."}, {"status": "approved"}]}')}
+
+
+def with_support_evidence(*evidence, escalated=""):
+    support = {**STATE["step_results"][1], "evidence": list(evidence), "escalation_reason": escalated}
+    return {**STATE, "step_results": {**STATE["step_results"], 1: support}}
+
+
+def test_account_hints_come_from_the_support_tool_output_once_each_in_order():
+    from app.synthesizer import account_hints
+
+    result = with_support_evidence(TERMINAL_EVIDENCE, DECLINE_EVIDENCE,
+                                   {"tool": "search_corpus", "content": "not json"})["step_results"][1]
+
+    assert account_hints(result) == [
+        "Move the terminal closer to the router; it only supports 2.4 GHz Wi-Fi networks.",
+        "Charge the battery and restart the terminal.",
+        "Issuer decision, not a terminal problem: ask the customer for another card or Pix.",
+    ]
+
+
+def test_the_prompt_lists_the_support_part_account_hints_verbatim_and_says_to_keep_them():
+    model = FakeChatModel()
+
+    make_synthesizer(model)(with_support_evidence(TERMINAL_EVIDENCE))
+
+    text = model.seen[0][0].text
+    part_1 = text[text.index("Part 1"):text.index("Part 2")]
+    assert "it only supports 2.4 GHz Wi-Fi networks." in part_1
+    assert "Account hints" in part_1
+    assert "account hints" in text[:text.index("The parts and their answers")].lower()
+
+
+def test_no_hints_line_for_a_knowledge_part_an_escalated_support_part_or_no_hints():
+    model = FakeChatModel()
+    synth = make_synthesizer(model)
+
+    synth(STATE)
+    synth(with_support_evidence(TERMINAL_EVIDENCE, escalated="asked for a person"))
+
+    for messages in model.seen:
+        parts = messages[0].text[messages[0].text.index("The parts and their answers"):]
+        assert "Account hints" not in parts
