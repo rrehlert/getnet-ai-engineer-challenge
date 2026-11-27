@@ -37,11 +37,20 @@ Scores were near-binary: "mostly grounded, but…" usually got 0.0.
 
 ## Success thresholds
 
-**Not fixed yet.** The proposals are in the spec. The human confirms them at triage and records them here with the date, **before any run** (ticket 10). Open points:
+**Fixed at triage on 2026-11-27, before the ticket 10 run** (confirmed by the human). The calibration had already been run on the old replies; the first item below was changed after seeing it.
 
-- **recall@4 14/14 isn't met:** 13/14 at k=4, 14/14 only at k=6, and `TOP_K` is now 6. Restate the threshold as recall@k, or revert k.
-- **Score formula (ticket 06):** an unsupported major claim counts twice, once in supported/total and once in the 0.5 penalty. That's what the ticket says. Confirm or change it.
-- **Plan accuracy:** gate on sets + plan type ≥ 90% (ticket 11 proposal), or keep sets only.
+| # | Threshold |
+|---|---|
+| 1 | Judge vs human: new-Judge false-fail ≤ 20% and below the old Judge's; Spearman ≥ 0.4. **Replaces κ ≥ 0.6** after the calibration (2 human fails out of 40 make κ unstable). Already met on the old replies (13% vs 42%, 0.50). |
+| 2 | `answer` mean ≥ 0.70 (full eval, new Judge) |
+| 3 | Dependent facts ≥ 75% |
+| 4 | Overall facts ≥ 82% |
+| 5 | recall@6 14/14 (restated from recall@4, since `TOP_K` is 6) |
+| 6 | Single-Step routing 100% |
+| 7 | Mixed incomplete ≤ 40% |
+| 8 | Plan accuracy gates on the Step sets only; plan type is reported, not gated |
+
+Score formula (ticket 06): kept as is, so an unsupported major claim counts twice.
 
 ## Session 7 — 2026-11-26: implementation (`/implement-spec`)
 
