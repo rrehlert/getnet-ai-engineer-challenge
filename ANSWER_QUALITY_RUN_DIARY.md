@@ -85,6 +85,33 @@ Left out: a `JudgeInput` type and typed run Records.
 
 Recorded rule breach: commit `2fcc4d2` puts README changes in the same commit as code (not rewritten).
 
+## Calibration (ticket 03) — 2026-11-27, off the clock
+
+The old reply code (`df264a8`: `main` + ticket 01, old Judge, `EVAL_RUNS=2`) produced `evals/results/20261126T230729Z.json`, with 48 runs, 0 errors and stored Evidence. From it, `calibrate sample --n 40` drew the set: 28 single, 7 parallel, 5 dependent. `RUBRIC.md` was committed before labelling (`0a9ad00`). The labels are `18446a6`.
+
+- **Labelling:** one labeller (rre), using a local HTML page in place of the terminal CLI. An independent agent audit, which didn't see the labels, re-checked every claim. No pass/fail call changed; two scores went from 1 to 0.75 (`cbdc2a5e.2`, `b7c528c4.2`).
+- **Human result:** 38 pass / 2 fail. The fails are `8f86656b.2` (credit "by end of day", but the Evidence has D+30, 25/12) and `1bfb6e3d.1` (a false "couldn't find the menu path", but the hint gives Settings > Wi-Fi).
+
+Same 40 labels, same replies:
+
+| | Old Judge | New Judge (`--rejudge`, `20261127T194704Z.json`) |
+|---|---|---|
+| κ (Judge pass = Score ≥ 0.7) | 0.02 | 0.19 |
+| Raw agreement | 57% | 85% |
+| False-fail (of 38 human passes) | 42% (16) | 13% (5) |
+| False-pass (of 2 human fails) | 50% (1) | 50% (1) |
+| Spearman | −0.02 | 0.50 |
+
+- **κ is unstable with 2 human fails.** One miss on a fail moves it a lot. Lead with false-fail, raw agreement and Spearman; the κ ≥ 0.6 proposal can't be measured fairly on this set (decide at triage).
+- **Old replies × new Judge:** `answer` 0.86 over all 48 runs, against a 0.44 baseline. Most of the gap was the Judge, not the replies.
+- **recall@4 is 12/14 on the old code.** The Pix-enablement page is missed; ticket 09 isn't in these replies.
+
+Known limitations, recorded rather than ticketed (Judge refinements, not needed for delivery):
+- **False "not found" not checked.** The new Judge treated `1bfb6e3d.1`'s "couldn't find the menu path" as an omission (1.00), so it never checked the claim against the hint.
+- **Escalated items:** the Judge scores the Handoff Brief, which isn't in the calibration set. `8808137a.2` got 0.00 against a human pass; without it, false-fail is about 11%.
+- **Minor advice counted as a major claim:** generic advice like "check with your bank" (`5ab422c7.2`, 0.36) gets counted as a major claim. Together with the open double-penalty question, one such claim drops a reply below 0.7.
+- **Judge misreads Evidence:** `1bfb6e3d.2` (0.43) was called "Settings > Wi-Fi not in Evidence", but the terminal hint has it.
+
 ## Before ticket 10 (human)
 
 1. Triage: confirm the thresholds (above) and record them here with the date.
