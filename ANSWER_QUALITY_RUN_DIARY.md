@@ -4,7 +4,7 @@ Feature log for `answer-quality`, the response to the 8.4 feedback's gap 3, "Sem
 
 - **Clock, tags, checkpoints:** [`IMPROVEMENT_RUN_DIARY.md`](IMPROVEMENT_RUN_DIARY.md), session 7. This file has no clock of its own, and its edits are off the clock.
 - **Spec and tickets:** `.scratch/answer-quality/`. **Terms:** `GLOSSARY.md`.
-- **Branch:** `answer-quality`, not merged into `main` (waits for the human review).
+- **Branch:** `answer-quality`, merged into `main` `--no-ff` on 2026-11-27 (`503acbe`), approved by the human.
 
 ## Problem and evidence
 

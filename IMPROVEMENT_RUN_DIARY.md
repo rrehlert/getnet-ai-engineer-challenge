@@ -446,3 +446,5 @@ The human was asked "do you need me?" and let the agent do this alone; the merge
 | 17:51:42 | `bf8af7b` | Run 3 (`20261127T203623Z`): 7/8 pass; baseline committed. **Clock stop** (tag `improve-s9-stop`) |
 
 Off the clock: README (`cf38504`), diaries. `answer-quality` is **not** merged into `main`.
+
+Merged into `main` on 2026-11-27 (`503acbe`, `--no-ff`), approved by the human; 651 tests green.
